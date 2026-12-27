@@ -1,6 +1,8 @@
 package service
 
 import (
+	"maps"
+	"slices"
 	"sort"
 
 	"interstellar-trade-platform/backend/internal/domain"
@@ -256,7 +258,7 @@ func toUserView(user *domain.User) domain.UserView {
 // its card, which is public. Its books, policy and peers are its own business.
 func strangerView(c *domain.Colony) domain.ColonyView {
 	card := cardOf(c)
-	return domain.ColonyView{ID: card.ID, Name: card.Name, PublicKey: card.PublicKey, Fingerprint: card.Fingerprint, CardOnly: true, TrustedColonies: map[string]string{}, PeerNames: map[string]string{}, NetObligations: map[string]int64{}, NetClaims: map[string]int64{}}
+	return domain.ColonyView{ID: card.ID, Name: card.Name, PublicKey: card.PublicKey, Fingerprint: card.Fingerprint, ConfirmKey: card.ConfirmKey, CardOnly: true, TrustedColonies: map[string]string{}, PeerNames: map[string]string{}, NetObligations: map[string]int64{}, NetClaims: map[string]int64{}}
 }
 func toColonyView(colony *domain.Colony) domain.ColonyView {
 	if colony == nil {
@@ -275,7 +277,16 @@ func toColonyView(colony *domain.Colony) domain.ColonyView {
 	for k, v := range colony.NetObligations {
 		obligations[k] = v
 	}
-	return domain.ColonyView{ID: colony.ID, Name: colony.Name, PublicKey: colony.PublicKey, CreatedAt: colony.CreatedAt, Fingerprint: domain.Fingerprint(colony.ID, colony.PublicKey), TrustedColonies: trusted, PeerNames: names, NetObligations: obligations, NetClaims: claims, MintCap: domain.EffectiveMintCap(colony), MintedTotal: colony.MintedTotal, RequireDualControl: colony.RequireDualControl}
+	view := domain.ColonyView{ID: colony.ID, Name: colony.Name, PublicKey: colony.PublicKey, CreatedAt: colony.CreatedAt, Fingerprint: domain.Fingerprint(colony.ID, colony.PublicKey), TrustedColonies: trusted, PeerNames: names, NetObligations: obligations, NetClaims: claims, MintCap: domain.EffectiveMintCap(colony), MintedTotal: colony.MintedTotal, RequireDualControl: colony.RequireDualControl}
+	if p := colony.PreviousKey; p != nil {
+		view.ConfirmKey, view.OldKeyPeers = true, slices.Sorted(maps.Keys(p.Peers))
+	}
+	for _, id := range slices.Sorted(maps.Keys(colony.PeerKeys)) {
+		if key := colony.PeerKeys[id].Announced; key != "" {
+			view.AnnouncedKeys = append(view.AnnouncedKeys, domain.ColonyCard{ID: id, Name: peerName(colony, id), PublicKey: key, Fingerprint: domain.Fingerprint(id, key)})
+		}
+	}
+	return view
 }
 func toTradeView(trade *domain.Trade) domain.TradeView {
 	view := domain.TradeView{ID: trade.ID, ColonyID: trade.ColonyID, Side: trade.Side(), Asset: trade.Asset, Price: trade.Price, SellerUserID: trade.SellerUserID, SellerName: trade.SellerName, SellerColonyID: trade.SellerColonyID, SellerColonyName: trade.SellerColonyName, BuyerUserID: trade.BuyerUserID, BuyerName: trade.BuyerName, BuyerColonyID: trade.BuyerColonyID, BuyerColonyName: trade.BuyerColonyName, Status: trade.Status, CreatedAt: trade.CreatedAt, AcceptedAt: trade.AcceptedAt, SettledAt: trade.SettledAt, CompletedAt: trade.CompletedAt, OfferEnvelopeID: trade.OfferEnvelopeID, AcceptanceEnvelopeID: trade.AcceptanceEnvelopeID, SettlementEnvelopeID: trade.SettlementEnvelopeID, ExpiresAt: trade.ExpiresAt, SettleBy: trade.SettleBy, RefundedAt: trade.RefundedAt, ForceRefundedAt: trade.ForceRefundedAt, Reason: trade.Reason}

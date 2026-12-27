@@ -348,6 +348,10 @@ func (s *Service) ExportBundle(token string, req ExportBundleRequest) (ExportBun
 			return ExportBundleResult{}, domain.NotFound("this colony has never trusted the destination colony")
 		}
 		messages, left := nextMessages(colony, req.ToColonyID)
+		messages, err := signAgain(colony, messages)
+		if err != nil {
+			return ExportBundleResult{}, err
+		}
 		receipt, err := newReceipt(colony, req.ToColonyID)
 		if err != nil {
 			return ExportBundleResult{}, err
@@ -397,6 +401,17 @@ func (s *Service) ListExportedBundles(token, colonyID string) ([]domain.BundleSu
 
 // GetExportedBundle returns a stored bundle, see ListExportedBundles. Delivering a bundle twice is safe: imports are idempotent.
 func (s *Service) GetExportedBundle(token, bundleID string) (domain.Bundle, error) {
+	bundle, err := s.storedBundle(token, bundleID)
+	if err != nil {
+		return domain.Bundle{}, err
+	}
+	return readColony(s, token, bundle.FromColonyID, storage.Scope{}, func(_ *domain.AppState, _ *domain.User, colony *domain.Colony) (domain.Bundle, error) {
+		bundle.Messages, err = signAgain(colony, bundle.Messages)
+		return bundle, err
+	})
+}
+
+func (s *Service) storedBundle(token, bundleID string) (domain.Bundle, error) {
 	return storage.StoreReadScoped(s.store, storage.Scope{Tokens: []string{token}, Bundles: []string{bundleID}}, func(state *domain.AppState) (domain.Bundle, error) {
 		actor, err := actorFromToken(state, token)
 		if err != nil {
@@ -432,7 +447,11 @@ func (s *Service) ImportBundle(token string, req ImportBundleRequest) (ImportBun
 			return ImportBundleResult{}, domain.Forbidden("target colony does not trust the source colony")
 		}
 		result := ImportBundleResult{BundleID: req.Bundle.ID, ProcessedTypes: []string{}, Trades: []domain.TradeView{}}
-		confirmed, err := applyReceipt(state, target, sourceID, sourceKey, req.Bundle.Receipt)
+		keys := &sourceKeys{current: sourceKey}
+		if k := target.PeerKeys[sourceID]; k != nil {
+			keys.former = k.Former
+		}
+		confirmed, err := applyReceipt(state, target, sourceID, keys, req.Bundle.Receipt)
 		if err != nil {
 			return ImportBundleResult{}, err
 		}
@@ -451,8 +470,8 @@ func (s *Service) ImportBundle(token string, req ImportBundleRequest) (ImportBun
 				result.SkippedDuplicates++
 				continue
 			}
-			if err := verifyEnvelope(sourceKey, env); err != nil {
-				return ImportBundleResult{}, domain.BadRequest(fmt.Sprintf("invalid envelope %s: %v", env.ID, err))
+			if err := keys.check(func(key string) error { return verifyEnvelope(key, env) }); err != nil {
+				return ImportBundleResult{}, domain.BadRequest(fmt.Sprintf("invalid envelope %s: %v%s", env.ID, err, wrongKeyHint))
 			}
 			if env.Type == "offer" && !trusted {
 				// Skipped, not failed: the rest of the bundle may carry refunds.
@@ -487,7 +506,9 @@ func (s *Service) ImportBundle(token string, req ImportBundleRequest) (ImportBun
 				result.SkippedDuplicates++
 				continue
 			}
-			touched[tradeID] = true
+			if tradeID != "" {
+				touched[tradeID] = true
+			}
 			result.add(env.Type, trade)
 		}
 		// Something arrived that held messages may have been waiting for.
@@ -501,6 +522,9 @@ func (s *Service) ImportBundle(token string, req ImportBundleRequest) (ImportBun
 				result.add(h.Envelope.Type, trade)
 			}
 		}
+		if keys.former != "" && keys.currentUsed { // the peer has moved to its new key
+			target.PeerKeys[sourceID].Former = ""
+		}
 		result.GeneratedOutbox = len(target.Outbox) - generatedBefore
 		if err := appendLedger(target, "bundle_imported", actor.ID, map[string]any{"bundle_id": req.Bundle.ID, "from_colony_id": sourceID, "imported_count": result.ImportedCount, "skipped_duplicates": result.SkippedDuplicates, "refused_offers": result.RefusedOffers, "held": result.Held, "confirmed": result.Confirmed}); err != nil {
 			return ImportBundleResult{}, domain.InternalErr(err.Error())
@@ -512,5 +536,7 @@ func (s *Service) ImportBundle(token string, req ImportBundleRequest) (ImportBun
 func (r *ImportBundleResult) add(kind string, trade *domain.Trade) {
 	r.ImportedCount++
 	r.ProcessedTypes = append(r.ProcessedTypes, kind)
-	r.Trades = append(r.Trades, toTradeView(trade))
+	if trade != nil {
+		r.Trades = append(r.Trades, toTradeView(trade))
+	}
 }

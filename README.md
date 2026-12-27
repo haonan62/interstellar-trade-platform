@@ -187,6 +187,7 @@ Auth          POST /auth/login  /auth/logout       GET  /auth/me
 Integrity     GET  /integrity
 Overview      GET  /dashboard  /colonies  /accounts  /trades  /trades/{id}  /ledger?colony_id=&limit=&before_seq=
 Colonies      POST /colonies   /colonies/{id}/trust   /colonies/{id}/trust/revoke   /colonies/{id}/policy
+              POST /colonies/{id}/key/replace | /key/retire-old   /colonies/{id}/trust/confirm-key
               GET  /colonies/{id}/delivery           (messages not confirmed yet)
               GET  /colonies/{id}/held               POST /colonies/{id}/held/{envelope}/retry | /discard
 Users         GET  /users      POST /users

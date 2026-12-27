@@ -27,9 +27,15 @@ export const api = {
   // colonies
   colonies: () => json('/api/v1/colonies'),
   createColony: (body) => post('/api/v1/colonies', body),
-  // body: { peer_colony_id } for a colony on this server, or { card }
+  // body: { peer_colony_id } for a colony on this server, or { card }; replace_key
+  // if the peer is trusted already and has a new key
   trustPeer: (colonyId, body) => post(`/api/v1/colonies/${id(colonyId)}/trust`, body),
-  revokeTrust: (colonyId, peerColonyId) => post(`/api/v1/colonies/${id(colonyId)}/trust/revoke`, { peer_colony_id: peerColonyId }),
+  // body: { peer_colony_id, key_stolen? }
+  revokeTrust: (colonyId, body) => post(`/api/v1/colonies/${id(colonyId)}/trust/revoke`, body),
+  confirmPeerKey: (colonyId, peerColonyId, fingerprint) =>
+    post(`/api/v1/colonies/${id(colonyId)}/trust/confirm-key`, { peer_colony_id: peerColonyId, fingerprint }),
+  replaceColonyKey: (colonyId, compromised) => post(`/api/v1/colonies/${id(colonyId)}/key/replace`, { compromised }),
+  retireOldKey: (colonyId) => post(`/api/v1/colonies/${id(colonyId)}/key/retire-old`),
   // 200 = applied, 202 = proposed (dual control)
   setPolicy: (colonyId, body) => request(`/api/v1/colonies/${id(colonyId)}/policy`, { method: 'POST', body }),
 

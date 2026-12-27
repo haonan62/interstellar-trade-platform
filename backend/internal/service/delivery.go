@@ -44,7 +44,7 @@ func newReceipt(c *domain.Colony, peerID string) (*domain.Receipt, error) {
 		return nil, nil
 	}
 	r := &domain.Receipt{FromColonyID: c.ID, ToColonyID: peerID, EnvelopeIDs: slices.Clone(c.Arrivals[peerID]), IssuedAt: domain.NowUTC()}
-	sig, err := c.Sign(r.Signable())
+	sig, err := c.SignFor(peerID, r.Signable())
 	if err != nil {
 		return nil, domain.InternalErr(err.Error())
 	}
@@ -57,15 +57,15 @@ func newReceipt(c *domain.Colony, peerID string) (*domain.Receipt, error) {
 // their number. A receipt stays true forever, so an old one arriving late does no
 // harm. The messages are kept as a bundle: a peer restored from a backup has lost
 // what it confirmed since, and they are never sent again by themselves.
-func applyReceipt(state *domain.AppState, c *domain.Colony, peerID, peerKey string, r *domain.Receipt) (int, error) {
+func applyReceipt(state *domain.AppState, c *domain.Colony, peerID string, keys *sourceKeys, r *domain.Receipt) (int, error) {
 	if r == nil {
 		return 0, nil
 	}
 	if r.FromColonyID != peerID || r.ToColonyID != c.ID {
 		return 0, domain.BadRequest("receipt does not match the bundle's route")
 	}
-	if err := domain.VerifyWithPublicKey(peerKey, r.Signable(), r.ColonySignature); err != nil {
-		return 0, domain.BadRequest("invalid receipt signature")
+	if err := keys.check(func(key string) error { return domain.VerifyWithPublicKey(key, r.Signable(), r.ColonySignature) }); err != nil {
+		return 0, domain.BadRequest("invalid receipt signature" + wrongKeyHint)
 	}
 	confirmed, withdrawn := map[string]bool{}, map[string]bool{}
 	for _, id := range r.EnvelopeIDs {
@@ -96,6 +96,8 @@ func applyReceipt(state *domain.AppState, c *domain.Colony, peerID, peerKey stri
 	state.Bundles[id] = &domain.Bundle{ID: id, FromColonyID: c.ID, ToColonyID: peerID, ExportedAt: domain.NowUTC(), Messages: done}
 	return len(done), nil
 }
+
+const wrongKeyHint = "; if the peer has replaced its key, export again there, or trust its new card here"
 
 // unqueue drops waiting messages about a trade that a newer one replaces.
 func unqueue(c *domain.Colony, tradeID string, types ...string) {

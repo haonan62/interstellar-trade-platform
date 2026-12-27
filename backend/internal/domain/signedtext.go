@@ -170,13 +170,17 @@ func ParseTerms(text string, t SignedTerms) error {
 
 // SignTerms signs terms for the user.
 func (u *User) SignTerms(t SignedTerms) (*SignedText, error) {
+	return signTerms(u.KeyOwner(), u.PrivateKey, u.PublicKey, t)
+}
+
+func signTerms(owner, privateKey, publicKey string, t SignedTerms) (*SignedText, error) {
 	text, err := RenderTerms(t)
 	if err != nil {
 		return nil, err
 	}
-	sig, err := signBytes(u.KeyOwner(), u.PrivateKey, []byte(text))
+	sig, err := signBytes(owner, privateKey, []byte(text))
 	if err != nil {
 		return nil, InternalErr(err.Error())
 	}
-	return &SignedText{Text: text, Signature: sig, PublicKey: u.PublicKey}, nil
+	return &SignedText{Text: text, Signature: sig, PublicKey: publicKey}, nil
 }

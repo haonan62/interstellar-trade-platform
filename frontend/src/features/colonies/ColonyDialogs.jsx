@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Alert, Box, Button, Checkbox, FormControlLabel, MenuItem, Switch, TextField } from '@mui/material'
+import { Alert, Box, Button, Checkbox, FormControlLabel, MenuItem, Radio, RadioGroup, Switch, TextField } from '@mui/material'
 import ContentCopyOutlined from '@mui/icons-material/ContentCopyOutlined'
 import { api } from '../../api/endpoints'
 import { useAction, useColonies } from '../../api/queries'
@@ -40,15 +40,18 @@ const OTHER = 'card'
 export function TrustPeerDialog({ colony, onClose }) {
   const notify = useNotify()
   const colonies = useColonies()
-  const candidates = (colonies.data ?? []).filter((c) => c.id !== colony.id && !colony.trusted_colonies?.[c.id])
+  const candidates = (colonies.data ?? []).filter((c) => c.id !== colony.id && colony.trusted_colonies?.[c.id] !== c.public_key)
   const [choice, setChoice] = useState('')
   const [text, setText] = useState('')
   const [compared, setCompared] = useState(false)
   const byCard = choice === OTHER
   const { card, error: cardError } = parseCard(text)
-  const trust = useAction(() => api.trustPeer(colony.id, byCard ? { card } : { peer_colony_id: choice }), {
+  const known = colony.trusted_colonies ?? {}
+  const replaces = byCard ? !!card && !!known[card.id] && known[card.id] !== card.public_key : !!known[choice]
+  const body = { ...(byCard ? { card } : { peer_colony_id: choice }), ...(replaces && { replace_key: true }) }
+  const trust = useAction(() => api.trustPeer(colony.id, body), {
     onSuccess: () => {
-      notify.success('Trust link saved.')
+      notify.success(replaces ? 'New key saved. Export a relay bundle to tell the peer.' : 'Trust link saved.')
       onClose()
     },
   })
@@ -58,7 +61,7 @@ export function TrustPeerDialog({ colony, onClose }) {
       onClose={onClose}
       title={`Trust a peer of ${colony.name}`}
       description="The colony will accept messages signed by the peer's key. Trust is one-directional: the peer must also trust this colony before they can trade."
-      submitLabel="Trust colony"
+      submitLabel={replaces ? 'Replace key' : 'Trust colony'}
       onSubmit={() => trust.mutate()}
       pending={trust.isPending}
       error={trust.error}
@@ -69,6 +72,7 @@ export function TrustPeerDialog({ colony, onClose }) {
         {candidates.map((c) => (
           <MenuItem key={c.id} value={c.id}>
             {c.name}
+            {known[c.id] && ' (new key)'}
           </MenuItem>
         ))}
         <MenuItem value={OTHER}>A colony on another server…</MenuItem>
@@ -91,6 +95,7 @@ export function TrustPeerDialog({ colony, onClose }) {
       {byCard && card && (
         <>
           <Alert severity="warning">
+            {replaces && 'This colony is trusted already, with another key. Its new key will replace that one. '}
             The fingerprint for <strong>{card.name}</strong> is
             <Fingerprint value={card.fingerprint} />
             Read it to the other colony&apos;s administrator over a different channel. If it differs, do not continue.
@@ -144,10 +149,11 @@ export function RevokeTrustDialog({ colony, onClose }) {
   const notify = useNotify()
   const colonies = useColonies()
   const [peer, setPeer] = useState('')
+  const [stolen, setStolen] = useState(false)
   const peers = Object.keys(colony.trusted_colonies ?? {})
     .filter((p) => p !== colony.id)
     .map((p) => ({ id: p, name: peerName(colony, p, colonies.data) }))
-  const revoke = useAction(() => api.revokeTrust(colony.id, peer), {
+  const revoke = useAction(() => api.revokeTrust(colony.id, { peer_colony_id: peer, key_stolen: stolen }), {
     onSuccess: () => {
       notify.success('Trust revoked.')
       onClose()
@@ -172,6 +178,101 @@ export function RevokeTrustDialog({ colony, onClose }) {
           </MenuItem>
         ))}
       </TextField>
+      <FormControlLabel
+        control={<Checkbox checked={stolen} onChange={(e) => setStolen(e.target.checked)} />}
+        label="The peer's key was stolen"
+      />
+      {stolen && (
+        <Alert severity="warning">Nothing more is accepted from the peer, not even for trades in progress, until you trust its new card.</Alert>
+      )}
+    </FormDialog>
+  )
+}
+
+// ReplaceKeyDialog gives the colony a new signing key, or finishes doing so.
+export function ReplaceKeyDialog({ colony, onClose }) {
+  const notify = useNotify()
+  const colonies = useColonies()
+  const waiting = colony.old_key_peers ?? []
+  const [choice, setChoice] = useState(waiting.length ? 'retire' : 'routine')
+  const run = useAction(() => (choice === 'retire' ? api.retireOldKey(colony.id) : api.replaceColonyKey(colony.id, choice === 'stolen')), {
+    onSuccess: () => {
+      notify.success(
+        choice === 'routine' ? 'New key created. Export relay bundles to announce it to the peers.' : 'The old key is no longer used. Send the new colony card to the peers.',
+      )
+      onClose()
+    },
+  })
+  return (
+    <FormDialog
+      open
+      onClose={onClose}
+      title={`Signing key · ${colony.name}`}
+      description="The colony signs all its messages with this key. An administrator of each peer must confirm a new one."
+      submitLabel={choice === 'retire' ? 'Stop using the old key' : 'Create new key'}
+      submitColor={choice === 'routine' ? 'primary' : 'error'}
+      onSubmit={() => run.mutate()}
+      pending={run.isPending}
+      error={run.error}
+      maxWidth="sm"
+    >
+      {waiting.length > 0 && (
+        <Alert severity="info">
+          The key was replaced. These peers have not confirmed the new one, so the old one is still used for them:{' '}
+          {waiting.map((p) => peerName(colony, p, colonies.data)).join(', ')}. Fingerprint of the new key, to compare with them:
+          <Fingerprint value={colony.fingerprint} />
+        </Alert>
+      )}
+      <RadioGroup value={choice} onChange={(e) => setChoice(e.target.value)}>
+        {waiting.length > 0 ? (
+          <FormControlLabel value="retire" control={<Radio />} label="Stop using the old key now" />
+        ) : (
+          <FormControlLabel value="routine" control={<Radio />} label="Routine replacement: trading continues while peers confirm" />
+        )}
+        <FormControlLabel value="stolen" control={<Radio />} label="The key may be stolen: create a new one and never use the old one again" />
+      </RadioGroup>
+      {choice !== 'routine' && (
+        <Alert severity="warning">
+          Peers that have not confirmed the new key refuse this colony&apos;s messages until they trust its new card.
+          {choice === 'stolen' && ' Tell every peer at once: until then, a thief can still pose as this colony.'}
+        </Alert>
+      )}
+    </FormDialog>
+  )
+}
+
+// ConfirmPeerKeyDialog accepts the new key that a peer announced.
+export function ConfirmPeerKeyDialog({ colony, card, onClose }) {
+  const notify = useNotify()
+  const [compared, setCompared] = useState(false)
+  const confirm = useAction(() => api.confirmPeerKey(colony.id, card.id, card.fingerprint), {
+    onSuccess: () => {
+      notify.success('New key confirmed. Export a relay bundle to tell the peer.')
+      onClose()
+    },
+  })
+  return (
+    <FormDialog
+      open
+      onClose={onClose}
+      title={`New key of ${card.name}`}
+      description={`${card.name} announced a new signing key to ${colony.name}. Trading continues with the old key until you confirm.`}
+      submitLabel="Confirm new key"
+      onSubmit={() => confirm.mutate()}
+      pending={confirm.isPending}
+      error={confirm.error}
+      disabled={!compared}
+      maxWidth="sm"
+    >
+      <Alert severity="warning">
+        Whoever stole the old key could have sent this. Compare the fingerprint with {card.name}&apos;s administrator over a different channel:
+        <Fingerprint value={card.fingerprint} />
+        If it differs, do not confirm: revoke the trust and mark the key as stolen.
+      </Alert>
+      <FormControlLabel
+        control={<Checkbox checked={compared} onChange={(e) => setCompared(e.target.checked)} />}
+        label="I compared the fingerprint and it matches"
+      />
     </FormDialog>
   )
 }

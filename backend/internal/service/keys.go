@@ -38,6 +38,11 @@ func resealKeys(write bool) func(*domain.AppState) (int, error) {
 			if err := reseal(c.KeyOwner(), &c.PrivateKey, c.PublicKey); err != nil {
 				return 0, err
 			}
+			if p := c.PreviousKey; p != nil {
+				if err := reseal(c.KeyOwner(), &p.PrivateKey, p.PublicKey); err != nil {
+					return 0, err
+				}
+			}
 		}
 		for _, u := range state.Users {
 			if err := reseal(u.KeyOwner(), &u.PrivateKey, u.PublicKey); err != nil {

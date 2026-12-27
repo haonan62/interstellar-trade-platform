@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Box, Button, Card, LinearProgress, Stack, Tooltip, Typography } from '@mui/material'
+import { Alert, Box, Button, Card, LinearProgress, Stack, Tooltip, Typography } from '@mui/material'
 import { GridActionsCellItem } from '@mui/x-data-grid'
 import AddOutlined from '@mui/icons-material/AddOutlined'
 import PublicOutlined from '@mui/icons-material/PublicOutlined'
@@ -7,6 +7,7 @@ import HandshakeOutlined from '@mui/icons-material/HandshakeOutlined'
 import BadgeOutlined from '@mui/icons-material/BadgeOutlined'
 import LinkOffOutlined from '@mui/icons-material/LinkOffOutlined'
 import TuneOutlined from '@mui/icons-material/TuneOutlined'
+import KeyOutlined from '@mui/icons-material/KeyOutlined'
 import { useColonies } from '../../api/queries'
 import { useSession } from '../../auth/SessionProvider'
 import { canManageColony, isSuperAdmin } from '../../auth/permissions'
@@ -17,7 +18,7 @@ import { SoftChip } from '../../components/Chips'
 import { QueryError } from '../../components/QueryState'
 import { formatAmount, formatDateTime } from '../../lib/format'
 import { peerName } from '../../lib/card'
-import { ColonyCardDialog, CreateColonyDialog, PolicyDialog, RevokeTrustDialog, TrustPeerDialog } from './ColonyDialogs'
+import { ColonyCardDialog, ConfirmPeerKeyDialog, CreateColonyDialog, PolicyDialog, ReplaceKeyDialog, RevokeTrustDialog, TrustPeerDialog } from './ColonyDialogs'
 
 function MintUsage({ colony }) {
   const cap = colony.mint_cap || 0
@@ -50,6 +51,11 @@ export default function ColoniesPage() {
   const [showingCard, setShowingCard] = useState(null)
   const [revoking, setRevoking] = useState(null)
   const [editingPolicy, setEditingPolicy] = useState(null)
+  const [replacingKey, setReplacingKey] = useState(null)
+  const [confirmingKey, setConfirmingKey] = useState(null) // { colony, card }
+
+  const managed = (colonies.data ?? []).filter((c) => canManageColony(user, c.id))
+  const announced = managed.flatMap((colony) => (colony.announced_keys ?? []).map((card) => ({ colony, card })))
 
   const columns = [
     {
@@ -108,6 +114,9 @@ export default function ColoniesPage() {
           canManageColony(user, row.id) && Object.keys(row.trusted_colonies ?? {}).some((p) => p !== row.id) && (
             <GridActionsCellItem key="r" icon={<LinkOffOutlined />} label="Revoke trust" onClick={() => setRevoking(row)} showInMenu />
           ),
+          canManageColony(user, row.id) && (
+            <GridActionsCellItem key="k" icon={<KeyOutlined />} label="Signing key" onClick={() => setReplacingKey(row)} showInMenu />
+          ),
           isSuperAdmin(user) && (
             <GridActionsCellItem key="p" icon={<TuneOutlined />} label="Supply policy" onClick={() => setEditingPolicy(row)} showInMenu />
           ),
@@ -129,6 +138,27 @@ export default function ColoniesPage() {
         }
       />
       <QueryError error={colonies.error} onRetry={colonies.refetch} />
+      {announced.map(({ colony, card }) => (
+        <Alert
+          key={`${colony.id}/${card.id}`}
+          severity="warning"
+          sx={{ mb: 2 }}
+          action={
+            <Button color="inherit" size="small" onClick={() => setConfirmingKey({ colony, card })}>
+              Review
+            </Button>
+          }
+        >
+          {card.name} announced a new signing key to {colony.name}.
+        </Alert>
+      ))}
+      {managed
+        .filter((c) => c.old_key_peers?.length)
+        .map((c) => (
+          <Alert key={c.id} severity="info" sx={{ mb: 2 }}>
+            {c.name} has a new signing key. Not confirmed yet by: {c.old_key_peers.map((p) => peerName(c, p, colonies.data)).join(', ')}.
+          </Alert>
+        ))}
       <Card>
         <DataTable
           rows={colonies.data}
@@ -147,6 +177,8 @@ export default function ColoniesPage() {
       {trusting && <TrustPeerDialog colony={trusting} onClose={() => setTrusting(null)} />}
       {showingCard && <ColonyCardDialog colony={showingCard} onClose={() => setShowingCard(null)} />}
       {revoking && <RevokeTrustDialog colony={revoking} onClose={() => setRevoking(null)} />}
+      {replacingKey && <ReplaceKeyDialog colony={replacingKey} onClose={() => setReplacingKey(null)} />}
+      {confirmingKey && <ConfirmPeerKeyDialog {...confirmingKey} onClose={() => setConfirmingKey(null)} />}
       {editingPolicy && <PolicyDialog colony={editingPolicy} onClose={() => setEditingPolicy(null)} />}
     </>
   )

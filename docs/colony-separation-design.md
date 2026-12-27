@@ -115,7 +115,7 @@ What still spans colonies on one server, on purpose:
 - Finding out which colony a request is about (a trade or approval ID, or a buyer or peer named by its ID on this server). These lookups run before the operation and are listed in `service/colony.go`.
 - Listings and the integrity check for a super_admin. Everyone else sees their own colony, and only the card of the others.
 
-Not included: keys held outside the server, colony key rotation, clearing debts between colonies, and tracking delivery of the asset itself.
+Not included: keys held outside the server, clearing debts between colonies, and tracking delivery of the asset itself.
 
 ## Decisions (made 2026-12-27)
 

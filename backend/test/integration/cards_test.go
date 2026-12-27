@@ -18,7 +18,7 @@ func (f *fixture) card(t *testing.T, colony string) domain.ColonyCard {
 	}
 	for _, c := range cs {
 		if c.ID == colony {
-			return domain.ColonyCard{ID: c.ID, Name: c.Name, PublicKey: c.PublicKey, Fingerprint: c.Fingerprint}
+			return domain.ColonyCard{ID: c.ID, Name: c.Name, PublicKey: c.PublicKey, Fingerprint: c.Fingerprint, ConfirmKey: c.ConfirmKey}
 		}
 	}
 	t.Fatal("colony not listed")
@@ -56,7 +56,7 @@ func TestTrustByCard(t *testing.T) {
 	wantStatus(t, err, http.StatusBadRequest, "key of the wrong length")
 	_, err = trust(remoteCard('b'))
 	wantStatus(t, err, http.StatusConflict, "different key for a trusted peer")
-	if _, err := f.svc.RevokeTrust(f.admin, f.earth, service.TrustPeerRequest{PeerColonyID: good.ID}); err != nil {
+	if _, err := f.svc.RevokeTrust(f.admin, f.earth, service.RevokeTrustRequest{PeerColonyID: good.ID}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := trust(remoteCard('b')); err != nil {
