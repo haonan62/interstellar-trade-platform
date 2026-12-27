@@ -1,6 +1,6 @@
 # Separating the colonies (design, partly implemented)
 
-Status: steps 1 to 3 are implemented; steps 4 and 5 are open (2026-12-27). The four decisions at the end were made on 2026-12-27.
+Status: steps 1 to 4 are implemented; step 5 is open (2026-12-27). The four decisions at the end were made on 2026-12-27.
 
 ## Problem
 
@@ -88,10 +88,15 @@ A force-refunded trade needs care: its acceptance may still be waiting for expor
 ## Steps, one pull request each
 
 1. **Local books (done).** Record the obligation at settlement import; check the per-colony equation in the integrity check and the random-operations test.
-2. **Self-contained messages (done).** Carry public keys; set up trust with colony cards. A server can already verify and accept an offer from a colony it does not host. A full trade across servers is only proven by the test in step 4.
+2. **Self-contained messages (done).** Carry public keys; set up trust with colony cards. A server can already verify and accept an offer from a colony it does not host.
 3. **Separate trade records (done).** The two state machines, `offer_withdrawn` and `offer_rejected`, held messages, settle-by dates, `username@colony`, the migration and the new force refund.
-4. **Enforce it.** Handlers receive one colony instead of the whole state; add the two-server test. Imports then lock one colony instead of two.
+4. **Enforce it (done).** Every operation that acts for a colony gets a state holding only that colony (`storage.Scope.Colony`, `service/colony.go`), on both stores. Looking for another colony's data finds nothing, and writing it fails. Imports lock one colony. The random-operations test and the main trade flows also run with each colony on a server and database of its own.
 5. **Confirmed delivery.** Sequence numbers and automatic re-export.
+
+What still spans colonies on one server, on purpose:
+- Logins: usernames are unique per server, and a super_admin acts for every colony on it.
+- Finding out which colony a request is about (a trade or approval ID, or a buyer or peer named by its ID on this server). These lookups run before the operation and are listed in `service/colony.go`.
+- Listings and the integrity check for a super_admin. Everyone else sees their own colony, and only the card of the others.
 
 Not included: keys held outside the server, colony key rotation, clearing debts between colonies, and tracking delivery of the asset itself.
 

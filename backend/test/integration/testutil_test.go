@@ -2,6 +2,7 @@ package integration
 
 import (
 	"encoding/json"
+	"maps"
 	"path/filepath"
 	"testing"
 
@@ -16,6 +17,41 @@ type fixture struct {
 	earth, mars   string // colony IDs
 	seller, buyer string // seller on Earth, buyer on Mars
 	statePath     string
+	marsServer    *fixture // set when Mars runs on a server of its own
+}
+
+// at returns the server that hosts a colony.
+func (f *fixture) at(colony string) *fixture {
+	if f.marsServer != nil && colony == f.mars {
+		return f.marsServer
+	}
+	return f
+}
+
+// read shows the state of all servers together.
+func (f *fixture) read(t *testing.T, fn func(*domain.AppState)) {
+	t.Helper()
+	var all *domain.AppState
+	for _, srv := range []*fixture{f, f.marsServer} {
+		if srv == nil {
+			continue
+		}
+		if _, err := storage.StoreRead(srv.svc.Store(), func(s *domain.AppState) (struct{}, error) {
+			if all == nil {
+				cp := *s
+				cp.Colonies, cp.Users, cp.Trades = maps.Clone(s.Colonies), maps.Clone(s.Users), maps.Clone(s.Trades)
+				all = &cp
+				return struct{}{}, nil
+			}
+			maps.Copy(all.Colonies, s.Colonies)
+			maps.Copy(all.Users, s.Users)
+			maps.Copy(all.Trades, s.Trades)
+			return struct{}{}, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fn(all)
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -64,16 +100,34 @@ func newFixtureWith(t *testing.T, store *storage.Store, path string) *fixture {
 
 func (f *fixture) offer(t *testing.T, price int64) domain.TradeView {
 	t.Helper()
-	tr, err := f.svc.CreateOffer(f.admin, service.CreateOfferRequest{SellerUserID: f.seller, BuyerUserID: f.buyer, Asset: "ore", Price: price})
+	tr, err := f.svc.CreateOffer(f.admin, f.offerRequest(price))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return tr
 }
 
+func (f *fixture) offerRequest(price int64) service.CreateOfferRequest {
+	req := service.CreateOfferRequest{SellerUserID: f.seller, Asset: "ore", Price: price}
+	if f.marsServer != nil {
+		req.BuyerAddress = "buyer@Mars"
+	} else {
+		req.BuyerUserID = f.buyer
+	}
+	return req
+}
+
+func (f *fixture) accept(t *testing.T, tradeID string) {
+	t.Helper()
+	mars := f.at(f.mars)
+	if _, err := mars.svc.AcceptTrade(mars.admin, tradeID); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func (f *fixture) export(t *testing.T, from, to string) domain.Bundle {
 	t.Helper()
-	b, err := f.svc.ExportBundle(f.admin, service.ExportBundleRequest{ColonyID: from, ToColonyID: to})
+	b, err := f.at(from).svc.ExportBundle(f.at(from).admin, service.ExportBundleRequest{ColonyID: from, ToColonyID: to})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +135,7 @@ func (f *fixture) export(t *testing.T, from, to string) domain.Bundle {
 }
 
 func (f *fixture) importInto(colony string, b domain.Bundle) (service.ImportBundleResult, error) {
-	return f.svc.ImportBundle(f.admin, service.ImportBundleRequest{ColonyID: colony, Bundle: b})
+	return f.at(colony).svc.ImportBundle(f.at(colony).admin, service.ImportBundleRequest{ColonyID: colony, Bundle: b})
 }
 
 // completeTrade drives one trade through offer -> acceptance -> settlement and
@@ -92,9 +146,7 @@ func (f *fixture) completeTrade(t *testing.T, price int64) (domain.TradeView, do
 	if _, err := f.importInto(f.mars, f.export(t, f.earth, f.mars)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.svc.AcceptTrade(f.admin, tr.ID); err != nil {
-		t.Fatal(err)
-	}
+	f.accept(t, tr.ID)
 	accBundle := f.export(t, f.mars, f.earth)
 	if _, err := f.importInto(f.earth, accBundle); err != nil {
 		t.Fatal(err)
@@ -107,7 +159,7 @@ func (f *fixture) completeTrade(t *testing.T, price int64) (domain.TradeView, do
 
 func (f *fixture) balance(t *testing.T, colony, user string) int64 {
 	t.Helper()
-	v, err := storage.StoreRead(f.svc.Store(), func(s *domain.AppState) (int64, error) { return s.Colonies[colony].Accounts[user].Balance, nil })
+	v, err := storage.StoreRead(f.at(colony).svc.Store(), func(s *domain.AppState) (int64, error) { return s.Colonies[colony].Accounts[user].Balance, nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +175,7 @@ func (f *fixture) status(t *testing.T, tradeID string) string {
 
 func (f *fixture) record(t *testing.T, colony, tradeID string) domain.Trade {
 	t.Helper()
-	v, err := storage.StoreRead(f.svc.Store(), func(s *domain.AppState) (domain.Trade, error) {
+	v, err := storage.StoreRead(f.at(colony).svc.Store(), func(s *domain.AppState) (domain.Trade, error) {
 		if tr := s.Trade(colony, tradeID); tr != nil {
 			return *tr, nil
 		}
@@ -155,7 +207,7 @@ func (f *fixture) withdraw(t *testing.T, tradeID string) {
 
 func (f *fixture) requestCancel(t *testing.T, tradeID string) {
 	t.Helper()
-	if _, err := f.svc.CancelTrade(f.admin, tradeID, f.mars); err != nil {
+	if _, err := f.at(f.mars).svc.CancelTrade(f.at(f.mars).admin, tradeID, f.mars); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -195,7 +247,7 @@ func (f *fixture) signedEnvelope(t *testing.T, from, to, typ string, payload any
 	t.Helper()
 	id, _ := domain.NewID("env")
 	env := &domain.Envelope{ID: id, Type: typ, FromColonyID: from, ToColonyID: to, Payload: domain.MustJSON(payload), CreatedAt: domain.NowUTC()}
-	_, err := storage.StoreRead(f.svc.Store(), func(s *domain.AppState) (struct{}, error) {
+	_, err := storage.StoreRead(f.at(from).svc.Store(), func(s *domain.AppState) (struct{}, error) {
 		sig, err := service.SignEnvelope(s.Colonies[from], env)
 		env.ColonySignature = sig
 		return struct{}{}, err

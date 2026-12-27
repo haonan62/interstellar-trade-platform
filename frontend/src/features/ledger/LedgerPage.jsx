@@ -90,7 +90,7 @@ export default function LedgerPage() {
             onChange={(e) => setParams({ colony: e.target.value })}
             sx={{ minWidth: 220 }}
           >
-            {(colonies.data ?? []).map((c) => (
+            {(colonies.data ?? []).filter((c) => !c.card_only).map((c) => (
               <MenuItem key={c.id} value={c.id}>
                 {c.name}
               </MenuItem>

@@ -10,7 +10,6 @@ import (
 
 	"interstellar-trade-platform/backend/internal/domain"
 	"interstellar-trade-platform/backend/internal/service"
-	"interstellar-trade-platform/backend/internal/storage"
 )
 
 func TestTransitionTable(t *testing.T) {
@@ -82,7 +81,12 @@ func TestMintLimits(t *testing.T) {
 // dropped, duplicated and reordered; offers expire, are cancelled, refunded and
 // force-refunded; the clock jumps. Handler errors are expected and tolerated,
 // but the invariant must hold after EVERY step.
-func TestPropertyLedgerConservation(t *testing.T) {
+func TestPropertyLedgerConservation(t *testing.T) { propertyWalk(t, newFixture) }
+
+// The same with each colony on a server and database of its own.
+func TestPropertyLedgerConservationOnTwoServers(t *testing.T) { propertyWalk(t, newTwoServers) }
+
+func propertyWalk(t *testing.T, setup func(*testing.T) *fixture) {
 	seeds := []int64{1, 2, 3, 4, 5, 6, 7, 8}
 	if testing.Short() || usingPG() { // PG round-trips make 8x250 steps slow
 		seeds = seeds[:2]
@@ -105,8 +109,10 @@ func TestPropertyLedgerConservation(t *testing.T) {
 		seed := seed
 		t.Run("", func(t *testing.T) {
 			advance := useClock(t)
-			f := newFixture(t)
-			marsAdmin, _ := f.secondAdmin(t, f.mars, "marsadmin")
+			f := setup(t)
+			mars := f.at(f.mars)
+			cards := map[string]domain.ColonyCard{f.earth: f.card(t, f.earth), f.mars: mars.card(t, f.mars)}
+			marsAdmin, _ := mars.secondAdmin(t, f.mars, "marsadmin")
 			rng := rand.New(rand.NewSource(seed))
 			var trades []string
 			var inflight []domain.Bundle // exported, not yet (fully) delivered
@@ -114,7 +120,7 @@ func TestPropertyLedgerConservation(t *testing.T) {
 
 			check := func(step int, what string) {
 				total, mintedTotal := int64(0), int64(0)
-				_, _ = storage.StoreRead(f.svc.Store(), func(s *domain.AppState) (struct{}, error) {
+				f.read(t, func(s *domain.AppState) {
 					for _, c := range s.Colonies {
 						mintedTotal += c.MintedTotal
 						for _, a := range c.Accounts {
@@ -163,7 +169,6 @@ func TestPropertyLedgerConservation(t *testing.T) {
 							t.Fatalf("seed %d step %d (%s): seller %s, buyer %s", seed, step, what, seller.Status, tr.Status)
 						}
 					}
-					return struct{}{}, nil
 				})
 				if total != mintedTotal {
 					t.Fatalf("seed %d step %d (%s): balances+escrow=%d, minted=%d", seed, step, what, total, mintedTotal)
@@ -172,14 +177,13 @@ func TestPropertyLedgerConservation(t *testing.T) {
 
 			pick := func() string { return trades[rng.Intn(len(trades))] }
 			accepted := func() []string {
-				ids, _ := storage.StoreRead(f.svc.Store(), func(s *domain.AppState) ([]string, error) {
-					var ids []string
+				var ids []string
+				f.read(t, func(s *domain.AppState) {
 					for _, id := range trades {
 						if tr := s.Trade(f.mars, id); tr != nil && tr.InEscrow() {
 							ids = append(ids, id)
 						}
 					}
-					return ids, nil
 				})
 				return ids
 			}
@@ -189,18 +193,20 @@ func TestPropertyLedgerConservation(t *testing.T) {
 				case 0:
 					what = "offer"
 					ttl := []int64{0, 60, 3600}[rng.Intn(3)]
-					if tr, err := f.svc.CreateOffer(f.admin, service.CreateOfferRequest{SellerUserID: f.seller, BuyerUserID: f.buyer, Asset: "ore", Price: int64(1 + rng.Intn(300)), TTLSeconds: ttl}); err == nil {
+					req := f.offerRequest(int64(1 + rng.Intn(300)))
+					req.TTLSeconds = ttl
+					if tr, err := f.svc.CreateOffer(f.admin, req); err == nil {
 						trades = append(trades, tr.ID)
 					}
 				case 1, 2:
 					what = "accept"
 					if len(trades) > 0 {
-						_, _ = f.svc.AcceptTrade(f.admin, pick())
+						_, _ = mars.svc.AcceptTrade(mars.admin, pick())
 					}
 				case 3:
 					what = "export"
 					r := routes[rng.Intn(2)]
-					if b, err := f.svc.ExportBundle(f.admin, service.ExportBundleRequest{ColonyID: r[0], ToColonyID: r[1]}); err == nil && len(b.Bundle.Messages) > 0 {
+					if b, err := f.at(r[0]).svc.ExportBundle(f.at(r[0]).admin, service.ExportBundleRequest{ColonyID: r[0], ToColonyID: r[1]}); err == nil && len(b.Bundle.Messages) > 0 {
 						if rng.Intn(4) == 0 {
 							break // message loss: bundle never delivered
 						}
@@ -219,7 +225,7 @@ func TestPropertyLedgerConservation(t *testing.T) {
 				case 6:
 					what = "mint"
 					amt := int64(1 + rng.Intn(200))
-					_, _ = f.svc.Mint(f.admin, service.MintRequest{ColonyID: f.mars, UserID: f.buyer, Amount: amt})
+					_, _ = mars.svc.Mint(mars.admin, service.MintRequest{ColonyID: f.mars, UserID: f.buyer, Amount: amt})
 				case 7:
 					what = "cancel"
 					if len(trades) > 0 {
@@ -232,7 +238,7 @@ func TestPropertyLedgerConservation(t *testing.T) {
 						if rng.Intn(4) != 0 {
 							colony = f.mars
 						}
-						_, _ = f.svc.CancelTrade(f.admin, id, colony)
+						_, _ = f.at(colony).svc.CancelTrade(f.at(colony).admin, id, colony)
 					}
 				case 8:
 					what = "clock+sweep"
@@ -242,21 +248,22 @@ func TestPropertyLedgerConservation(t *testing.T) {
 					}
 					advance(d)
 					_, _ = f.svc.SweepExpired()
+					_, _ = mars.svc.SweepExpired()
 				case 10:
 					what = "trust"
 					r := routes[rng.Intn(2)]
-					req := service.TrustPeerRequest{PeerColonyID: r[1]}
+					srv, card := f.at(r[0]), cards[r[1]]
 					if rng.Intn(4) == 0 {
-						_, _ = f.svc.RevokeTrust(f.admin, r[0], req)
+						_, _ = srv.svc.RevokeTrust(srv.admin, r[0], service.TrustPeerRequest{PeerColonyID: r[1]})
 					} else {
-						_, _ = f.svc.TrustPeer(f.admin, r[0], req)
+						_, _ = srv.svc.TrustPeer(srv.admin, r[0], service.TrustPeerRequest{Card: &card})
 					}
 				case 9:
 					what = "force-refund"
 					if escrowed := accepted(); len(escrowed) > 0 && rng.Intn(3) == 0 {
-						if pa, err := f.svc.ProposeForceRefund(marsAdmin, escrowed[rng.Intn(len(escrowed))]); err == nil {
+						if pa, err := mars.svc.ProposeForceRefund(marsAdmin, escrowed[rng.Intn(len(escrowed))]); err == nil {
 							if rng.Intn(2) == 0 {
-								_, _ = f.svc.DecideApproval(f.admin, pa.ID, true)
+								_, _ = mars.svc.DecideApproval(mars.admin, pa.ID, true)
 							}
 						}
 					}
@@ -264,8 +271,10 @@ func TestPropertyLedgerConservation(t *testing.T) {
 				check(step, what)
 			}
 			f.checkPairs(t)
-			if r := f.integrity(t); !r.OK {
-				t.Fatalf("seed %d: integrity check failed: %v", seed, r.Err())
+			for _, srv := range []*fixture{f, mars} {
+				if r := srv.integrity(t); !r.OK {
+					t.Fatalf("seed %d: integrity check failed: %v", seed, r.Err())
+				}
 			}
 		})
 	}

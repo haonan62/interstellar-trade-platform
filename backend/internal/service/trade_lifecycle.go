@@ -1,6 +1,9 @@
 package service
 
 import (
+	"errors"
+	"maps"
+	"slices"
 	"time"
 
 	"interstellar-trade-platform/backend/internal/domain"
@@ -55,19 +58,19 @@ func isCancellable(t *domain.Trade) bool {
 //
 // colonyID is only needed by a super_admin when both are possible.
 func (s *Service) CancelTrade(token, tradeID, colonyID string) (domain.TradeView, error) {
-	return storage.StoreUpdateScoped(s.store, storage.Scope{Tokens: []string{token}, Trades: []string{tradeID}}, func(state *domain.AppState) (domain.TradeView, error) {
-		actor, err := actorFromToken(state, token)
-		if err != nil {
-			return domain.TradeView{}, err
-		}
+	colonyID, err := s.tradeColony(token, tradeID, colonyID, isCancellable)
+	if err != nil {
+		return domain.TradeView{}, err
+	}
+	return updateColony(s, token, colonyID, storage.Scope{Trades: []string{tradeID}}, func(state *domain.AppState, actor *domain.User, colony *domain.Colony) (domain.TradeView, error) {
 		if !domain.HasRole(actor, "super_admin") && !domain.HasRole(actor, "trader") {
 			return domain.TradeView{}, domain.Forbidden("trader role is required")
 		}
-		trade, err := findRecord(state, actor, tradeID, colonyID, isCancellable)
-		if err != nil {
-			return domain.TradeView{}, err
+		trade := state.Trade(colony.ID, tradeID)
+		if trade == nil || !isCancellable(trade) { // changed since the lookup
+			return domain.TradeView{}, domain.Conflict("this trade can no longer be cancelled")
 		}
-		colony := state.Colonies[trade.ColonyID]
+		var err error
 		if trade.Side() == domain.SideSeller {
 			err = withdrawOffer(actor, colony, trade)
 		} else {
@@ -76,7 +79,7 @@ func (s *Service) CancelTrade(token, tradeID, colonyID string) (domain.TradeView
 		if err != nil {
 			return domain.TradeView{}, err
 		}
-		return toTradeView(state, trade), nil
+		return toTradeView(trade), nil
 	})
 }
 
@@ -131,32 +134,41 @@ func (s *Service) SweepExpired() (int, error) {
 	due := func(t *domain.Trade) bool {
 		return (t.Status == domain.StatusOffered || t.Status == domain.StatusReceived) && isExpired(t, now)
 	}
-	// PostgreSQL: find due offers by index instead of scanning every trade.
-	sc := storage.Scope{}
-	if s.store.IsPostgres() {
-		ids, err := s.store.DueTradeIDs(now, 200)
-		if err != nil || len(ids) == 0 {
-			return 0, err
-		}
-		sc = storage.Scope{Trades: ids}
-	}
-	n, err := storage.StoreReadScoped(s.store, sc, func(state *domain.AppState) (int, error) {
-		c := 0
-		for _, t := range state.Trades {
-			if due(t) {
-				c++
-			}
-		}
-		return c, nil
-	})
-	if err != nil || n == 0 {
+	open, err := s.dueTrades(now, due)
+	if err != nil {
 		return 0, err
 	}
-	return storage.StoreUpdateScoped(s.store, sc, func(state *domain.AppState) (int, error) {
-		c := 0
+	// One transaction per colony, so trouble in one does not stop the others.
+	n, errs := 0, []error{}
+	for _, colonyID := range slices.Sorted(maps.Keys(open)) {
+		c, err := s.sweepColony(colonyID, open[colonyID], due)
+		n += c
+		errs = append(errs, err)
+	}
+	return n, errors.Join(errs...)
+}
+
+// dueTrades lists trade IDs per colony. PostgreSQL uses an index for it.
+func (s *Service) dueTrades(now time.Time, due func(*domain.Trade) bool) (map[string][]string, error) {
+	if s.store.IsPostgres() {
+		return s.store.DueTrades(now, 200)
+	}
+	return storage.StoreReadScoped(s.store, storage.Scope{}, func(state *domain.AppState) (map[string][]string, error) {
+		out := map[string][]string{}
 		for _, t := range state.Trades {
-			colony := state.Colonies[t.ColonyID]
-			if !due(t) || colony == nil {
+			if due(t) {
+				out[t.ColonyID] = append(out[t.ColonyID], t.ID)
+			}
+		}
+		return out, nil
+	})
+}
+
+func (s *Service) sweepColony(colonyID string, tradeIDs []string, due func(*domain.Trade) bool) (int, error) {
+	return storage.StoreUpdateScoped(s.store, storage.Scope{Colony: colonyID, Trades: tradeIDs}, func(state *domain.AppState) (int, error) {
+		n, colony := 0, state.Colonies[colonyID]
+		for _, t := range state.Trades {
+			if colony == nil || !due(t) {
 				continue
 			}
 			if err := domain.AdvanceTrade(t, domain.StatusExpired); err != nil {
@@ -165,8 +177,8 @@ func (s *Service) SweepExpired() (int, error) {
 			if err := appendLedger(colony, "trade_offer_expired", "", map[string]any{"trade_id": t.ID, "expires_at": t.ExpiresAt}); err != nil {
 				return 0, domain.InternalErr(err.Error())
 			}
-			c++
+			n++
 		}
-		return c, nil
+		return n, nil
 	})
 }

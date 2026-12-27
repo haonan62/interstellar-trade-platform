@@ -70,7 +70,7 @@ func (p *pgStore) load(ctx context.Context, tx *sql.Tx, sc Scope, write bool) (*
 	o := newOrig()
 	all := sc.isAll()
 	users, trades, colonies, actions := idSet{}, idSet{}, idSet{}, idSet{}
-	var tokens []string
+	var tokens, callers []string
 	userSessions := append([]string(nil), sc.UserSessions...)
 
 	// ---- discovery (unlocked reads of immutable relations) --------------
@@ -90,6 +90,7 @@ func (p *pgStore) load(ctx context.Context, tx *sql.Tx, sc Scope, write bool) (*
 		users.add(sc.Users...)
 		trades.add(sc.Trades...)
 		colonies.add(sc.Colonies...)
+		colonies.add(sc.Colony)
 		actions.add(sc.Actions...)
 		if len(sc.Tokens) > 0 {
 			rows, err := p.strings(ctx, tx, `SELECT user_id FROM sessions WHERE token = ANY($1) AND expires_at > now()`, sc.Tokens)
@@ -97,7 +98,7 @@ func (p *pgStore) load(ctx context.Context, tx *sql.Tx, sc Scope, write bool) (*
 				return nil, nil, err
 			}
 			users.add(rows...)
-			tokens = sc.Tokens
+			tokens, callers = sc.Tokens, rows
 			if len(rows) > 0 {
 				actor, err = p.userByID(ctx, tx, rows[0])
 				if err != nil {
@@ -117,7 +118,7 @@ func (p *pgStore) load(ctx context.Context, tx *sql.Tx, sc Scope, write bool) (*
 			if limit <= 0 {
 				limit = 1000
 			}
-			ids, err := p.strings(ctx, tx, `SELECT id FROM users ORDER BY id LIMIT $1`, limit)
+			ids, err := p.strings(ctx, tx, `SELECT id FROM users WHERE $2 = '' OR colony_id = $2 ORDER BY id LIMIT $1`, limit, onlyColony(actor))
 			if err != nil {
 				return nil, nil, err
 			}
@@ -140,7 +141,7 @@ func (p *pgStore) load(ctx context.Context, tx *sql.Tx, sc Scope, write bool) (*
 			trades.add(ids...)
 		}
 		if len(actions) > 0 {
-			rows, err := tx.QueryContext(ctx, `SELECT colony_id, trade_id, user_id, COALESCE(doc->>'proposed_by', '') FROM pending_actions WHERE id = ANY($1)`, actions.list())
+			rows, err := tx.QueryContext(ctx, `SELECT colony_id, trade_id, user_id, COALESCE(doc->>'proposed_by', '') FROM pending_actions WHERE id = ANY($1) AND ($2 = '' OR colony_id = $2)`, actions.list(), sc.Colony)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -159,7 +160,7 @@ func (p *pgStore) load(ctx context.Context, tx *sql.Tx, sc Scope, write bool) (*
 			}
 		}
 		if len(trades) > 0 {
-			rows, err := tx.QueryContext(ctx, `SELECT seller_user_id, buyer_user_id, colony_id FROM trade_records WHERE id = ANY($1)`, trades.list())
+			rows, err := tx.QueryContext(ctx, `SELECT seller_user_id, buyer_user_id, colony_id FROM trade_records WHERE id = ANY($1) AND ($2 = '' OR colony_id = $2)`, trades.list(), sc.Colony)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -241,7 +242,8 @@ func (p *pgStore) load(ctx context.Context, tx *sql.Tx, sc Scope, write bool) (*
 	}
 
 	if len(users) > 0 {
-		rows, err := tx.QueryContext(ctx, `SELECT id, doc::text FROM users WHERE id = ANY($1) ORDER BY id`+lockSuffix, users.list())
+		rows, err := tx.QueryContext(ctx, `SELECT id, doc::text FROM users WHERE id = ANY($1)
+			AND ($2 = '' OR colony_id IN ($2, '') OR id = ANY($3) OR doc->'roles' @> '"super_admin"') ORDER BY id`+lockSuffix, users.list(), sc.Colony, callers)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -264,7 +266,7 @@ func (p *pgStore) load(ctx context.Context, tx *sql.Tx, sc Scope, write bool) (*
 		}
 	}
 	if len(trades) > 0 {
-		rows, err := tx.QueryContext(ctx, `SELECT doc::text FROM trade_records WHERE id = ANY($1) ORDER BY id, colony_id`+lockSuffix, trades.list())
+		rows, err := tx.QueryContext(ctx, `SELECT doc::text FROM trade_records WHERE id = ANY($1) AND ($2 = '' OR colony_id = $2) ORDER BY id, colony_id`+lockSuffix, trades.list(), sc.Colony)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -287,7 +289,7 @@ func (p *pgStore) load(ctx context.Context, tx *sql.Tx, sc Scope, write bool) (*
 		}
 	}
 	if len(actions) > 0 {
-		rows, err := tx.QueryContext(ctx, `SELECT id, doc::text FROM pending_actions WHERE id = ANY($1) ORDER BY id`+lockSuffix, actions.list())
+		rows, err := tx.QueryContext(ctx, `SELECT id, doc::text FROM pending_actions WHERE id = ANY($1) AND ($2 = '' OR colony_id = $2) ORDER BY id`+lockSuffix, actions.list(), sc.Colony)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -506,7 +508,9 @@ func (p *pgStore) loadBundles(ctx context.Context, tx *sql.Tx, sc Scope, st *dom
 			if err := json.Unmarshal([]byte(doc), &b); err != nil {
 				return err
 			}
-			st.Bundles[b.ID] = &b
+			if sc.Colony == "" || b.FromColonyID == sc.Colony {
+				st.Bundles[b.ID] = &b
+			}
 		}
 	}
 	if sc.BundlesFrom == nil {
@@ -587,6 +591,14 @@ func (p *pgStore) userByID(ctx context.Context, tx *sql.Tx, id string) (*domain.
 		return nil, err
 	}
 	return &u, nil
+}
+
+// onlyColony is the colony a caller's user list is limited to, "" for all.
+func onlyColony(actor *domain.User) string {
+	if actor == nil || domain.HasRole(actor, "super_admin") {
+		return ""
+	}
+	return actor.ColonyID
 }
 
 // visibleTradesSQL limits a query on trade_records to what the actor may see

@@ -43,9 +43,7 @@ func (f *fixture) acceptedTrade(t *testing.T, price int64) domain.TradeView {
 	if _, err := f.importInto(f.mars, f.export(t, f.earth, f.mars)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.svc.AcceptTrade(f.admin, tr.ID); err != nil {
-		t.Fatal(err)
-	}
+	f.accept(t, tr.ID)
 	return tr
 }
 

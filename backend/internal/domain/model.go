@@ -371,6 +371,8 @@ type UserView struct {
 }
 
 type ColonyView struct {
+	// CardOnly: the caller belongs to another colony and sees only the card.
+	CardOnly           bool              `json:"card_only,omitempty"`
 	ID                 string            `json:"id"`
 	Name               string            `json:"name"`
 	PublicKey          string            `json:"public_key"`

@@ -4,26 +4,22 @@ import (
 	"testing"
 
 	"interstellar-trade-platform/backend/internal/domain"
-	"interstellar-trade-platform/backend/internal/storage"
 )
 
 // books returns Earth's claim on Mars and Mars's obligation to Earth.
 func (f *fixture) books(t *testing.T) (claim, obligation int64) {
 	t.Helper()
-	v, err := storage.StoreRead(f.svc.Store(), func(s *domain.AppState) ([2]int64, error) {
-		return [2]int64{s.Colonies[f.earth].NetClaims[f.mars], s.Colonies[f.mars].NetObligations[f.earth]}, nil
+	f.read(t, func(s *domain.AppState) {
+		claim, obligation = s.Colonies[f.earth].NetClaims[f.mars], s.Colonies[f.mars].NetObligations[f.earth]
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return v[0], v[1]
+	return claim, obligation
 }
 
 // checkPairs: between two colonies, claims minus obligations is exactly what is
 // credited but whose settlement has not been imported yet.
 func (f *fixture) checkPairs(t *testing.T) {
 	t.Helper()
-	_, _ = storage.StoreRead(f.svc.Store(), func(s *domain.AppState) (struct{}, error) {
+	f.read(t, func(s *domain.AppState) {
 		for sid, sc := range s.Colonies {
 			for bid, bc := range s.Colonies {
 				transit := int64(0)
@@ -37,7 +33,6 @@ func (f *fixture) checkPairs(t *testing.T) {
 				}
 			}
 		}
-		return struct{}{}, nil
 	})
 }
 

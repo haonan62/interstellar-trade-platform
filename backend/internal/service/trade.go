@@ -3,6 +3,7 @@ package service
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -53,13 +54,13 @@ func (s *Service) CreateOffer(token string, req CreateOfferRequest) (domain.Trad
 	if (req.BuyerUserID == "") == (strings.TrimSpace(req.BuyerAddress) == "") {
 		return domain.TradeView{}, domain.BadRequest("give either buyer_address (username@colony) or buyer_user_id")
 	}
-	return storage.StoreUpdateScoped(s.store, storage.Scope{Tokens: []string{token}, Users: []string{req.SellerUserID, req.BuyerUserID}, UserColonies: true}, func(state *domain.AppState) (domain.TradeView, error) {
-		actor, err := actorFromToken(state, token)
-		if err != nil {
-			return domain.TradeView{}, err
-		}
+	colonyID, buyer, err := s.offerParties(token, req)
+	if err != nil {
+		return domain.TradeView{}, err
+	}
+	return updateColony(s, token, colonyID, storage.Scope{Users: []string{req.SellerUserID}}, func(state *domain.AppState, actor *domain.User, colony *domain.Colony) (domain.TradeView, error) {
 		seller := state.Users[req.SellerUserID]
-		if seller == nil {
+		if seller == nil || seller.ColonyID != colony.ID {
 			return domain.TradeView{}, domain.NotFound("seller not found")
 		}
 		if actor.ID != seller.ID && !domain.HasRole(actor, "super_admin") {
@@ -68,17 +69,14 @@ func (s *Service) CreateOffer(token string, req CreateOfferRequest) (domain.Trad
 		if !domain.HasRole(actor, "super_admin") && !domain.HasRole(actor, "trader") {
 			return domain.TradeView{}, domain.Forbidden("trader role is required")
 		}
-		colony := state.Colonies[seller.ColonyID]
-		if colony == nil {
-			return domain.TradeView{}, domain.BadRequest("the seller must belong to a colony")
-		}
 		trade := &domain.Trade{ColonyID: colony.ID, Asset: asset, Price: req.Price, SellerUserID: seller.ID, SellerName: seller.DisplayName, SellerColonyID: colony.ID, SellerColonyName: colony.Name, Status: domain.StatusOffered}
-		if err := addressBuyer(state, colony, trade, req); err != nil {
+		if err := addressBuyer(colony, trade, buyer, req.BuyerAddress); err != nil {
 			return domain.TradeView{}, err
 		}
 		if err := requireTrust(colony, trade.BuyerColonyID); err != nil {
 			return domain.TradeView{}, err
 		}
+		var err error
 		if trade.ID, err = domain.NewID("trd"); err != nil {
 			return domain.TradeView{}, domain.InternalErr(err.Error())
 		}
@@ -101,7 +99,7 @@ func (s *Service) CreateOffer(token string, req CreateOfferRequest) (domain.Trad
 		if err := appendLedger(colony, "trade_offer_created", actor.ID, map[string]any{"trade_id": trade.ID, "asset": trade.Asset, "price": trade.Price, "buyer_user_id": trade.BuyerUserID, "buyer_username": trade.BuyerUsername, "buyer_colony_id": trade.BuyerColonyID, "envelope_id": env.ID, "expires_at": trade.ExpiresAt, "settle_by": trade.SettleBy}); err != nil {
 			return domain.TradeView{}, domain.InternalErr(err.Error())
 		}
-		return toTradeView(state, trade), nil
+		return toTradeView(trade), nil
 	})
 }
 
@@ -119,22 +117,15 @@ func duration(field string, seconds int64, def, min, max time.Duration) (time.Du
 // addressBuyer fills in who the offer goes to. The seller colony does not know
 // the peer's users: an address is only checked by the buyer's colony, which
 // rejects the offer if there is no such user.
-func addressBuyer(state *domain.AppState, colony *domain.Colony, trade *domain.Trade, req CreateOfferRequest) error {
-	if req.BuyerUserID != "" { // a user on this server
-		buyer := state.Users[req.BuyerUserID]
-		if buyer == nil {
-			return domain.NotFound("buyer not found")
-		}
-		if buyer.ColonyID == "" {
-			return domain.BadRequest("the buyer must belong to a colony")
-		}
-		trade.BuyerUserID, trade.BuyerName, trade.BuyerColonyID = buyer.ID, buyer.DisplayName, buyer.ColonyID
+func addressBuyer(colony *domain.Colony, trade *domain.Trade, hosted *domain.User, address string) error {
+	if hosted != nil { // named by ID: a user on this server
+		trade.BuyerUserID, trade.BuyerName, trade.BuyerColonyID = hosted.ID, hosted.DisplayName, hosted.ColonyID
 	} else {
-		at := strings.LastIndex(req.BuyerAddress, "@")
+		at := strings.LastIndex(address, "@")
 		if at < 0 {
 			return domain.BadRequest("buyer_address must look like username@colony")
 		}
-		username, name := NormalizeUsername(req.BuyerAddress[:at]), strings.TrimSpace(req.BuyerAddress[at+1:])
+		username, name := NormalizeUsername(address[:at]), strings.TrimSpace(address[at+1:])
 		if username == "" || name == "" || utf8.RuneCountInString(username) > maxAddressNameLen {
 			return domain.BadRequest("buyer_address must look like username@colony")
 		}
@@ -147,7 +138,7 @@ func addressBuyer(state *domain.AppState, colony *domain.Colony, trade *domain.T
 	if trade.BuyerColonyID == colony.ID {
 		return domain.BadRequest("the buyer must be in another colony")
 	}
-	trade.BuyerColonyName = peerName(state, colony, trade.BuyerColonyID)
+	trade.BuyerColonyName = peerName(colony, trade.BuyerColonyID)
 	return nil
 }
 
@@ -176,14 +167,14 @@ func findPeer(c *domain.Colony, name string) (string, error) {
 }
 
 func (s *Service) AcceptTrade(token, tradeID string) (domain.TradeView, error) {
-	return storage.StoreUpdateScoped(s.store, storage.Scope{Tokens: []string{token}, Trades: []string{tradeID}}, func(state *domain.AppState) (domain.TradeView, error) {
-		actor, err := actorFromToken(state, token)
-		if err != nil {
-			return domain.TradeView{}, err
-		}
-		trade, err := findRecord(state, actor, tradeID, "", isBuyerRecord)
-		if err != nil {
-			return domain.TradeView{}, err
+	colonyID, err := s.tradeColony(token, tradeID, "", isBuyerRecord)
+	if err != nil {
+		return domain.TradeView{}, err
+	}
+	return updateColony(s, token, colonyID, storage.Scope{Trades: []string{tradeID}}, func(state *domain.AppState, actor *domain.User, colony *domain.Colony) (domain.TradeView, error) {
+		trade := state.Trade(colony.ID, tradeID)
+		if trade == nil {
+			return domain.TradeView{}, domain.NotFound("trade not found")
 		}
 		if trade.Status != domain.StatusReceived {
 			return domain.TradeView{}, domain.Conflict("trade is not ready for acceptance (" + trade.Status + ")")
@@ -200,10 +191,6 @@ func (s *Service) AcceptTrade(token, tradeID string) (domain.TradeView, error) {
 		}
 		if !domain.HasRole(actor, "super_admin") && !domain.HasRole(actor, "trader") {
 			return domain.TradeView{}, domain.Forbidden("trader role is required")
-		}
-		colony := state.Colonies[trade.ColonyID]
-		if colony == nil {
-			return domain.TradeView{}, domain.NotFound("buyer colony not found")
 		}
 		if err := requireTrust(colony, trade.SellerColonyID); err != nil {
 			return domain.TradeView{}, err
@@ -238,7 +225,7 @@ func (s *Service) AcceptTrade(token, tradeID string) (domain.TradeView, error) {
 		if err := appendLedger(colony, "trade_accepted", actor.ID, map[string]any{"trade_id": trade.ID, "debit_amount": trade.Price, "new_balance": acc.Balance, "envelope_id": env.ID}); err != nil {
 			return domain.TradeView{}, domain.InternalErr(err.Error())
 		}
-		return toTradeView(state, trade), nil
+		return toTradeView(trade), nil
 	})
 }
 
@@ -246,20 +233,12 @@ func (s *Service) ExportBundle(token string, req ExportBundleRequest) (ExportBun
 	if req.ColonyID == "" || req.ToColonyID == "" {
 		return ExportBundleResult{}, domain.BadRequest("colony_id and to_colony_id are required")
 	}
-	return storage.StoreUpdateScoped(s.store, storage.Scope{Tokens: []string{token}, Colonies: []string{req.ColonyID, req.ToColonyID}}, func(state *domain.AppState) (ExportBundleResult, error) {
-		actor, err := actorFromToken(state, token)
-		if err != nil {
-			return ExportBundleResult{}, err
-		}
+	return updateColony(s, token, req.ColonyID, storage.Scope{}, func(state *domain.AppState, actor *domain.User, colony *domain.Colony) (ExportBundleResult, error) {
 		if !canRelay(actor, req.ColonyID) {
 			return ExportBundleResult{}, domain.Forbidden("not allowed to export for this colony")
 		}
-		colony := state.Colonies[req.ColonyID]
-		if colony == nil {
-			return ExportBundleResult{}, domain.NotFound("colony not found")
-		}
-		if key, _ := peerKey(colony, req.ToColonyID); key == "" && state.Colonies[req.ToColonyID] == nil {
-			return ExportBundleResult{}, domain.NotFound("destination colony not found")
+		if key, _ := peerKey(colony, req.ToColonyID); key == "" && !slices.ContainsFunc(colony.Outbox, func(e *domain.Envelope) bool { return e.ToColonyID == req.ToColonyID }) {
+			return ExportBundleResult{}, domain.NotFound("this colony has never trusted the destination colony")
 		}
 		messages, remaining := []*domain.Envelope{}, []*domain.Envelope{}
 		size, left := 0, 0
@@ -345,17 +324,9 @@ func (s *Service) ImportBundle(token string, req ImportBundleRequest) (ImportBun
 	if req.ColonyID == "" {
 		return ImportBundleResult{}, domain.BadRequest("colony_id is required")
 	}
-	return storage.StoreUpdateScoped(s.store, bundleScope(token, req), func(state *domain.AppState) (ImportBundleResult, error) {
-		actor, err := actorFromToken(state, token)
-		if err != nil {
-			return ImportBundleResult{}, err
-		}
+	return updateColony(s, token, req.ColonyID, bundleScope(req), func(state *domain.AppState, actor *domain.User, target *domain.Colony) (ImportBundleResult, error) {
 		if !canRelay(actor, req.ColonyID) {
 			return ImportBundleResult{}, domain.Forbidden("not allowed to import for this colony")
-		}
-		target := state.Colonies[req.ColonyID]
-		if target == nil {
-			return ImportBundleResult{}, domain.NotFound("target colony not found")
 		}
 		if req.Bundle.ToColonyID != req.ColonyID {
 			return ImportBundleResult{}, domain.BadRequest("bundle destination does not match target colony")
@@ -416,7 +387,7 @@ func (s *Service) ImportBundle(token string, req ImportBundleRequest) (ImportBun
 				continue
 			}
 			touched[tradeID] = true
-			result.add(state, env.Type, trade)
+			result.add(env.Type, trade)
 		}
 		// Something arrived that held messages may have been waiting for.
 		for _, h := range append([]*domain.HeldMessage{}, target.Held...) {
@@ -426,7 +397,7 @@ func (s *Service) ImportBundle(token string, req ImportBundleRequest) (ImportBun
 			if trade, applied, err := applyHeld(state, target, h); err != nil {
 				return ImportBundleResult{}, err
 			} else if applied {
-				result.add(state, h.Envelope.Type, trade)
+				result.add(h.Envelope.Type, trade)
 			}
 		}
 		result.GeneratedOutbox = len(target.Outbox) - generatedBefore
@@ -439,8 +410,8 @@ func (s *Service) ImportBundle(token string, req ImportBundleRequest) (ImportBun
 	})
 }
 
-func (r *ImportBundleResult) add(state *domain.AppState, kind string, trade *domain.Trade) {
+func (r *ImportBundleResult) add(kind string, trade *domain.Trade) {
 	r.ImportedCount++
 	r.ProcessedTypes = append(r.ProcessedTypes, kind)
-	r.Trades = append(r.Trades, toTradeView(state, trade))
+	r.Trades = append(r.Trades, toTradeView(trade))
 }
