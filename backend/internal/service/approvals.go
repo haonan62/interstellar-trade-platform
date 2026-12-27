@@ -15,6 +15,16 @@ import (
 // authority, so a second human must confirm out-of-band that the seller did
 // not credit). Optional per colony: mint, and policy changes while enabled.
 
+// guardAdminAccess stops a colony admin from handing themself a second admin
+// identity (creating, promoting, reactivating or resetting a colony_admin) in a
+// colony that requires dual control. Only a super_admin may do that there.
+func guardAdminAccess(actor *domain.User, colony *domain.Colony) error {
+	if colony != nil && colony.RequireDualControl && !domain.HasRole(actor, "super_admin") {
+		return domain.Forbidden("this colony requires dual control: only super_admin can grant or recover colony_admin access")
+	}
+	return nil
+}
+
 func newPendingAction(state *domain.AppState, proposer *domain.User, typ, colonyID string) (*domain.PendingAction, error) {
 	id, err := domain.NewID("act")
 	if err != nil {
@@ -183,6 +193,13 @@ func (s *Service) DecideApproval(token, actionID string, approve bool) (domain.P
 		colony := state.Colonies[pa.ColonyID]
 		if colony == nil {
 			return domain.PendingAction{}, domain.NotFound("colony not found")
+		}
+		// Without dual control a colony admin can create further admins, so two
+		// of them are no proof of two people: one side must be a super_admin.
+		proposer := state.Users[pa.ProposedBy]
+		bySuper := domain.HasRole(actor, "super_admin") || (proposer != nil && domain.HasRole(proposer, "super_admin"))
+		if approve && pa.Type == "force_refund" && !colony.RequireDualControl && !bySuper {
+			return domain.PendingAction{}, domain.Forbidden("a super_admin must propose or approve this force refund because the colony does not require dual control")
 		}
 		if approve {
 			switch pa.Type {

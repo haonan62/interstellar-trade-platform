@@ -1,11 +1,16 @@
 package service
 
 import (
+	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"interstellar-trade-platform/backend/internal/domain"
 	"interstellar-trade-platform/backend/internal/storage"
 )
+
+// maxDisplayNameLen (characters): display names travel inside every offer.
+const maxDisplayNameLen = 100
 
 func (s *Service) CreateColony(token string, req CreateColonyRequest) (domain.ColonyView, error) {
 	name := strings.TrimSpace(req.Name)
@@ -75,6 +80,9 @@ func (s *Service) CreateUser(token string, req CreateUserRequest) (domain.UserVi
 	if username == "" || len(req.Password) < 8 || len(req.Password) > domain.MaxPasswordLen {
 		return domain.UserView{}, domain.BadRequest("username and password of at least 8 characters are required")
 	}
+	if utf8.RuneCountInString(req.DisplayName) > maxDisplayNameLen {
+		return domain.UserView{}, domain.BadRequest(fmt.Sprintf("display name must be at most %d characters", maxDisplayNameLen))
+	}
 	roles := domain.NormalizeRoles(req.Roles)
 	if len(roles) == 0 {
 		roles = []string{"trader"}
@@ -114,6 +122,11 @@ func (s *Service) CreateUser(token string, req CreateUserRequest) (domain.UserVi
 		}
 		if containsRole(roles, "super_admin") && !domain.HasRole(actor, "super_admin") {
 			return domain.UserView{}, domain.Forbidden("only super_admin can assign super_admin")
+		}
+		if containsRole(roles, "colony_admin") {
+			if err := guardAdminAccess(actor, colony); err != nil {
+				return domain.UserView{}, err
+			}
 		}
 		display := strings.TrimSpace(req.DisplayName)
 		if display == "" {

@@ -128,7 +128,7 @@ func dropSessions(state *domain.AppState, userID, except string) {
 // There is no e-mail channel in this system, so the administrator hands it over
 // out of band; it is valid for resetTokenTTL and only its hash is stored.
 func (s *Service) IssueResetToken(token, userID string) (ResetTokenView, error) {
-	return storage.StoreUpdateScoped(s.store, storage.Scope{Tokens: []string{token}, Users: []string{userID}}, func(state *domain.AppState) (ResetTokenView, error) {
+	return storage.StoreUpdateScoped(s.store, storage.Scope{Tokens: []string{token}, Users: []string{userID}, UserColonies: true}, func(state *domain.AppState) (ResetTokenView, error) {
 		actor, err := actorFromToken(state, token)
 		if err != nil {
 			return ResetTokenView{}, err
@@ -136,6 +136,11 @@ func (s *Service) IssueResetToken(token, userID string) (ResetTokenView, error) 
 		target := state.Users[userID]
 		if err := authorizeUserAdmin(actor, target); err != nil {
 			return ResetTokenView{}, err
+		}
+		if domain.HasRole(target, "colony_admin") {
+			if err := guardAdminAccess(actor, state.Colonies[target.ColonyID]); err != nil {
+				return ResetTokenView{}, err
+			}
 		}
 		tok, hash, err := domain.NewResetToken(target.ID)
 		if err != nil {
@@ -238,7 +243,7 @@ func (s *Service) ChangePassword(token string, req ChangePasswordRequest) error 
 
 // ResetMFA removes a user's authenticator (lost device). The user must enrol again.
 func (s *Service) ResetMFA(token, userID string) (domain.UserView, error) {
-	return storage.StoreUpdateScoped(s.store, storage.Scope{Tokens: []string{token}, Users: []string{userID}, UserSessions: []string{userID}}, func(state *domain.AppState) (domain.UserView, error) {
+	return storage.StoreUpdateScoped(s.store, storage.Scope{Tokens: []string{token}, Users: []string{userID}, UserSessions: []string{userID}, UserColonies: true}, func(state *domain.AppState) (domain.UserView, error) {
 		actor, err := actorFromToken(state, token)
 		if err != nil {
 			return domain.UserView{}, err
@@ -246,6 +251,11 @@ func (s *Service) ResetMFA(token, userID string) (domain.UserView, error) {
 		target := state.Users[userID]
 		if err := authorizeUserAdmin(actor, target); err != nil {
 			return domain.UserView{}, err
+		}
+		if domain.HasRole(target, "colony_admin") {
+			if err := guardAdminAccess(actor, state.Colonies[target.ColonyID]); err != nil {
+				return domain.UserView{}, err
+			}
 		}
 		target.MFAEnabled, target.MFASecret, target.MFAPendingSecret, target.MFALastStep = false, "", "", 0
 		dropSessions(state, target.ID, "")
@@ -267,6 +277,11 @@ func (s *Service) SetUserActive(token, userID string, active bool) (domain.UserV
 		}
 		if target.Active == active {
 			return toUserView(target), nil
+		}
+		if active && domain.HasRole(target, "colony_admin") {
+			if err := guardAdminAccess(actor, state.Colonies[target.ColonyID]); err != nil {
+				return domain.UserView{}, err
+			}
 		}
 		target.Active = active
 		if !active {
@@ -304,6 +319,11 @@ func (s *Service) SetUserRoles(token, userID string, req SetRolesRequest) (domai
 		}
 		if containsRole(roles, "super_admin") && !domain.HasRole(actor, "super_admin") {
 			return domain.UserView{}, domain.Forbidden("only super_admin can assign super_admin")
+		}
+		if containsRole(roles, "colony_admin") && !domain.HasRole(target, "colony_admin") {
+			if err := guardAdminAccess(actor, state.Colonies[target.ColonyID]); err != nil {
+				return domain.UserView{}, err
+			}
 		}
 		before := append([]string{}, target.Roles...)
 		target.Roles = roles

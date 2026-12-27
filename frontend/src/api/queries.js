@@ -13,6 +13,7 @@ export const keys = {
   trades: ['trades'],
   approvals: ['approvals'],
   ledger: (colonyId) => ['ledger', colonyId],
+  bundles: (colonyId) => ['bundles', colonyId],
 }
 
 export const useDashboard = () => useQuery({ queryKey: keys.dashboard, queryFn: api.dashboard })
@@ -24,6 +25,9 @@ export const useApprovals = (enabled = true) =>
   useQuery({ queryKey: keys.approvals, queryFn: api.approvals, select: asArray, enabled })
 export const useLedger = (colonyId) =>
   useQuery({ queryKey: keys.ledger(colonyId), queryFn: () => api.ledger(colonyId), select: asArray, enabled: !!colonyId })
+
+export const useExportedBundles = (colonyId) =>
+  useQuery({ queryKey: keys.bundles(colonyId), queryFn: () => api.exportedBundles(colonyId), select: asArray, enabled: !!colonyId })
 
 // useAction wraps a mutation that changes server state. Everything is
 // refetched afterwards: a trade or mint touches balances, ledgers, the

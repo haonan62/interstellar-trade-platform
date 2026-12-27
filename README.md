@@ -46,7 +46,7 @@ compose.postgres.yml  overlay: adds PostgreSQL and points the API at it
 
 | Tool | Version | Notes |
 |---|---|---|
-| Go | 1.25+ | matches `backend/go.mod` |
+| Go | 1.26.12+ | matches `backend/go.mod` |
 | Node.js | 20.19+ (22 recommended, see `frontend/.nvmrc`) | Vite 7 does not run on older Node |
 | Docker | optional | only for PostgreSQL tests, image builds, `nginx -t` |
 
@@ -136,7 +136,7 @@ docker build --build-arg VERSION=$(git describe --always) -t interstellar-trade:
 # or: make image   /   docker compose build
 ```
 
-The multi-stage `Dockerfile` builds the React app (Node 22), compiles a static Go binary (Go 1.25), and produces a `FROM scratch` image that contains only the binary, CA certificates and the frontend assets. It runs as non-root user `65532`, and base images are pinned by digest (Dependabot proposes updates). `frontend/package-lock.json` must be committed because the build uses `npm ci`. The frontend stage runs lint and unit tests, and `VERSION` is stamped into the binary (logged at start-up, printed by `--version`). Fonts are bundled, so the CSP allows no third-party origins.
+The multi-stage `Dockerfile` builds the React app (Node 22), compiles a static Go binary (Go 1.26), and produces a `FROM scratch` image that contains only the binary, CA certificates and the frontend assets. It runs as non-root user `65532`, and base images are pinned by digest (Dependabot proposes updates). `frontend/package-lock.json` must be committed because the build uses `npm ci`. The frontend stage runs lint and unit tests, and `VERSION` is stamped into the binary (logged at start-up, printed by `--version`). Fonts are bundled, so the CSP allows no third-party origins.
 
 The Go server serves both the API and the built UI on port 8080.
 
@@ -189,6 +189,7 @@ Money         POST /accounts/mint
 Trades        POST /trades/offers  /trades/{id}/accept  /trades/{id}/cancel  /trades/{id}/force-refund
 Approvals     GET  /approvals      POST /approvals/{id}/approve  /approvals/{id}/reject
 Relay         POST /relay/export   /relay/import
+              GET  /relay/bundles?colony_id=         GET  /relay/bundles/{id}   (re-download a lost export)
 ```
 
 ## Documentation

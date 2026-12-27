@@ -65,6 +65,8 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/approvals/{id}/reject", a.handleReject)
 	mux.HandleFunc("POST /api/v1/relay/export", a.handleExportBundle)
 	mux.HandleFunc("POST /api/v1/relay/import", a.handleImportBundle)
+	mux.HandleFunc("GET /api/v1/relay/bundles", a.handleListBundles)
+	mux.HandleFunc("GET /api/v1/relay/bundles/{id}", a.handleGetBundle)
 	mux.HandleFunc("GET /api/v1/ledger", a.handleListLedger)
 	if a.staticDir != "" {
 		if st, err := os.Stat(a.staticDir); err == nil && st.IsDir() {
@@ -84,6 +86,7 @@ func (a *API) withCORS(next http.Handler) http.Handler {
 			w.Header().Set("Vary", "Origin")
 			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Session-Mode, X-Bootstrap-Token")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+			w.Header().Set("Access-Control-Expose-Headers", "X-Outbox-Remaining")
 		}
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
@@ -394,6 +397,24 @@ func (a *API) handleExportBundle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v, err := a.service.ExportBundle(domain.BearerToken(r.Header.Get("Authorization")), req)
+	if err != nil {
+		a.writeError(w, err)
+		return
+	}
+	// A header, because the body is the bundle exactly as it must be imported.
+	w.Header().Set("X-Outbox-Remaining", strconv.Itoa(v.Remaining))
+	writeJSON(w, http.StatusOK, v.Bundle)
+}
+func (a *API) handleListBundles(w http.ResponseWriter, r *http.Request) {
+	v, err := a.service.ListExportedBundles(a.token(r), r.URL.Query().Get("colony_id"))
+	if err != nil {
+		a.writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, v)
+}
+func (a *API) handleGetBundle(w http.ResponseWriter, r *http.Request) {
+	v, err := a.service.GetExportedBundle(a.token(r), r.PathValue("id"))
 	if err != nil {
 		a.writeError(w, err)
 		return

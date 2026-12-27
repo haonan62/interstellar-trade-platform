@@ -64,6 +64,13 @@ type ExportBundleRequest struct {
 	ColonyID   string `json:"colony_id"`
 	ToColonyID string `json:"to_colony_id"`
 }
+
+// ExportBundleResult is one bundle plus the number of messages for the same
+// destination that did not fit and are still waiting in the outbox.
+type ExportBundleResult struct {
+	Bundle    domain.Bundle
+	Remaining int
+}
 type ImportBundleRequest struct {
 	ColonyID string        `json:"colony_id"`
 	Bundle   domain.Bundle `json:"bundle"`
@@ -91,6 +98,18 @@ func canManageColony(actor *domain.User, colonyID string) bool {
 }
 func canRelay(actor *domain.User, colonyID string) bool {
 	return actor != nil && (domain.HasRole(actor, "super_admin") || (actor.ColonyID == colonyID && (domain.HasRole(actor, "colony_admin") || domain.HasRole(actor, "relay_operator"))))
+}
+
+// requireMutualTrust fails unless both colonies trust each other's current key.
+// Money must not move otherwise: imports are refused without trust, so a
+// debited buyer could be neither settled nor refunded.
+func requireMutualTrust(a, b *domain.Colony) error {
+	for _, p := range [][2]*domain.Colony{{a, b}, {b, a}} {
+		if p[0].TrustedColonies[p[1].ID] != p[1].PublicKey {
+			return domain.Conflict(p[0].Name + " does not trust " + p[1].Name + "; both colonies must trust each other before they can trade")
+		}
+	}
+	return nil
 }
 func userExistsByUsername(state *domain.AppState, username string) bool {
 	return findUserByUsername(state, username) != nil

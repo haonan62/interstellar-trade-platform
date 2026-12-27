@@ -68,7 +68,7 @@ jobs:
           cache-dependency-path: backend/go.sum
       - uses: golangci/golangci-lint-action@v8
         with:
-          version: v2.5.0
+          version: v2.16.0 # must be built with a Go release >= go.mod
           working-directory: backend
 
   # Guards against go.mod / builder-image drift (the original build break).
@@ -97,7 +97,8 @@ jobs:
       - name: build image
         run: docker build --build-arg VERSION=${{ github.sha }} -t interstellar-trade:ci .
       - name: trivy image scan
-        uses: aquasecurity/trivy-action@0.28.0
+        # Pinned by commit: a moved or deleted tag must not change what CI runs.
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: interstellar-trade:ci
           severity: HIGH,CRITICAL

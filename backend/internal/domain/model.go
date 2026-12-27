@@ -14,6 +14,9 @@ type AppState struct {
 	// Counts is filled only by the PostgreSQL store for scoped reads (a scoped
 	// state holds a subset of rows, so len(map) is not the real total).
 	Counts *StateCounts `json:"-"`
+	// BundleSummaries is filled only by the PostgreSQL store, so that listing
+	// exports does not load every message.
+	BundleSummaries []BundleSummary `json:"-"`
 }
 
 // StateCounts are database-side totals used by dashboard-style reads.
@@ -141,6 +144,15 @@ type Bundle struct {
 	ToColonyID   string      `json:"to_colony_id"`
 	ExportedAt   string      `json:"exported_at"`
 	Messages     []*Envelope `json:"messages"`
+}
+
+// BundleSummary describes an exported bundle without its messages.
+type BundleSummary struct {
+	ID           string `json:"id"`
+	FromColonyID string `json:"from_colony_id"`
+	ToColonyID   string `json:"to_colony_id"`
+	ExportedAt   string `json:"exported_at"`
+	MessageCount int    `json:"message_count"`
 }
 
 type OfferUserSignable struct {

@@ -52,7 +52,13 @@ export const api = {
   reject: (actionId) => post(`/api/v1/approvals/${id(actionId)}/reject`),
 
   // relay
-  exportBundle: (body) => post('/api/v1/relay/export', body),
+  // The body is the bundle itself; the header says how many messages did not fit.
+  exportBundle: async (body) => {
+    const { data, headers } = await request('/api/v1/relay/export', { method: 'POST', body })
+    return { bundle: data, remaining: Number(headers.get('X-Outbox-Remaining')) || 0 }
+  },
+  exportedBundles: (colonyId) => json(`/api/v1/relay/bundles?${new URLSearchParams({ colony_id: colonyId })}`),
+  exportedBundle: (bundleId) => json(`/api/v1/relay/bundles/${id(bundleId)}`),
   importBundle: (body) => post('/api/v1/relay/import', body),
 
   // ledger

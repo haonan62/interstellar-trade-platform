@@ -35,7 +35,7 @@ type Scope struct {
 	Users        []string
 	Usernames    []string // users by normalized username
 	Trades       []string // trades; their users and both colonies are added
-	Actions      []string // pending actions; their colony/trade/user are added
+	Actions      []string // pending actions; their colony/trade/user/proposer are added
 	Colonies     []string // locked (FOR UPDATE) when writing
 	EnvelopeIDs  []string // processed-envelope lookups for the loaded colonies
 
@@ -51,6 +51,16 @@ type Scope struct {
 	Lock           string // transaction-scoped advisory lock name
 	PruneSessions  bool   // delete expired sessions in the same transaction
 	Ledger         *LedgerQuery
+
+	Bundles     []string // exported bundles by ID, with their messages
+	BundlesFrom *BundleQuery
+}
+
+// BundleQuery lists the newest non-empty bundles exported by a colony into
+// AppState.BundleSummaries.
+type BundleQuery struct {
+	FromColonyID string
+	Limit        int
 }
 
 // LedgerQuery loads one page of a colony's ledger (newest first, returned
@@ -65,7 +75,7 @@ func (sc Scope) isAll() bool {
 	return sc.All || (len(sc.Tokens) == 0 && len(sc.UserSessions) == 0 && len(sc.Users) == 0 && len(sc.Usernames) == 0 &&
 		len(sc.Trades) == 0 && len(sc.Actions) == 0 && len(sc.Colonies) == 0 && len(sc.EnvelopeIDs) == 0 &&
 		!sc.ColonyHeaders && !sc.AllUsers && !sc.AllActions && sc.TradesForActor == 0 && sc.AccountsLimit == 0 &&
-		!sc.Counts && sc.Lock == "" && !sc.PruneSessions && sc.Ledger == nil)
+		!sc.Counts && sc.Lock == "" && !sc.PruneSessions && sc.Ledger == nil && len(sc.Bundles) == 0 && sc.BundlesFrom == nil)
 }
 
 func newEmptyState() *domain.AppState {

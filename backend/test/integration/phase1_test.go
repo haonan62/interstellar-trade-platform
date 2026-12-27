@@ -179,11 +179,11 @@ func TestPropertyLedgerConservation(t *testing.T) {
 				case 3:
 					what = "export"
 					r := routes[rng.Intn(2)]
-					if b, err := f.svc.ExportBundle(f.admin, service.ExportBundleRequest{ColonyID: r[0], ToColonyID: r[1]}); err == nil && len(b.Messages) > 0 {
+					if b, err := f.svc.ExportBundle(f.admin, service.ExportBundleRequest{ColonyID: r[0], ToColonyID: r[1]}); err == nil && len(b.Bundle.Messages) > 0 {
 						if rng.Intn(4) == 0 {
 							break // message loss: bundle never delivered
 						}
-						inflight = append(inflight, deepCopy(t, b))
+						inflight = append(inflight, deepCopy(t, b.Bundle))
 					}
 				case 4, 5:
 					what = "import"

@@ -176,8 +176,8 @@ func TestPG_DifferentColoniesDoNotBlockEachOther(t *testing.T) {
 		earthDone <- err
 	}()
 	select {
-	case <-earthDone:
-		t.Fatal("write to Earth did not wait for the transaction that locks Earth")
+	case err := <-earthDone:
+		t.Fatalf("write to Earth did not wait for the transaction that locks Earth (err=%v)", err)
 	case <-time.After(300 * time.Millisecond):
 	}
 	close(release)
