@@ -221,7 +221,10 @@ func toColonyView(colony *domain.Colony) domain.ColonyView {
 	if colony == nil {
 		return domain.ColonyView{}
 	}
-	trusted, claims, obligations := map[string]string{}, map[string]int64{}, map[string]int64{}
+	trusted, names, claims, obligations := map[string]string{}, map[string]string{}, map[string]int64{}, map[string]int64{}
+	for k, v := range colony.PeerNames {
+		names[k] = v
+	}
 	for k, v := range colony.TrustedColonies {
 		trusted[k] = v
 	}
@@ -231,7 +234,7 @@ func toColonyView(colony *domain.Colony) domain.ColonyView {
 	for k, v := range colony.NetObligations {
 		obligations[k] = v
 	}
-	return domain.ColonyView{ID: colony.ID, Name: colony.Name, PublicKey: colony.PublicKey, CreatedAt: colony.CreatedAt, TrustedColonies: trusted, NetObligations: obligations, NetClaims: claims, MintCap: domain.EffectiveMintCap(colony), MintedTotal: colony.MintedTotal, RequireDualControl: colony.RequireDualControl}
+	return domain.ColonyView{ID: colony.ID, Name: colony.Name, PublicKey: colony.PublicKey, CreatedAt: colony.CreatedAt, Fingerprint: domain.Fingerprint(colony.ID, colony.PublicKey), TrustedColonies: trusted, PeerNames: names, NetObligations: obligations, NetClaims: claims, MintCap: domain.EffectiveMintCap(colony), MintedTotal: colony.MintedTotal, RequireDualControl: colony.RequireDualControl}
 }
 func toTradeView(state *domain.AppState, trade *domain.Trade) domain.TradeView {
 	seller, buyer := state.Users[trade.SellerUserID], state.Users[trade.BuyerUserID]

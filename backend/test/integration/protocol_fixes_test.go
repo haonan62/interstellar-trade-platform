@@ -219,28 +219,32 @@ func (f *fixture) mustOnlyBundle(t *testing.T) string {
 
 // ---- mutual trust ----
 
-func TestOfferNeedsMutualTrust(t *testing.T) {
-	for _, tc := range []string{"seller", "buyer"} {
-		t.Run(tc+" colony does not trust", func(t *testing.T) {
-			f := newFixture(t)
-			if tc == "seller" {
-				f.removeTrust(t, f.earth, f.mars)
-			} else {
-				f.removeTrust(t, f.mars, f.earth)
-			}
-			_, err := f.svc.CreateOffer(f.admin, service.CreateOfferRequest{SellerUserID: f.seller, BuyerUserID: f.buyer, Asset: "ore", Price: 100})
-			wantStatus(t, err, http.StatusConflict, "offer")
-		})
+// Each colony checks only its own trust list, and no money may be stranded.
+func TestOfferNeedsSellerColonysTrust(t *testing.T) {
+	f := newFixture(t)
+	f.removeTrust(t, f.earth, f.mars)
+	_, err := f.svc.CreateOffer(f.admin, service.CreateOfferRequest{SellerUserID: f.seller, BuyerUserID: f.buyer, Asset: "ore", Price: 100})
+	wantStatus(t, err, http.StatusConflict, "offer")
+}
+
+func TestOfferToAColonyThatDoesNotTrustUsIsRefusedThere(t *testing.T) {
+	f := newFixture(t)
+	f.removeTrust(t, f.mars, f.earth)
+	tr := f.offer(t, 100) // Earth cannot know
+	_, err := f.importInto(f.mars, f.export(t, f.earth, f.mars))
+	wantStatus(t, err, http.StatusForbidden, "import")
+	if got := f.status(t, tr.ID); got != domain.StatusOfferPendingExport {
+		t.Fatalf("status %s", got)
 	}
 }
 
-func TestAcceptNeedsMutualTrustAndDoesNotDebit(t *testing.T) {
+func TestAcceptNeedsBuyerColonysTrustAndDoesNotDebit(t *testing.T) {
 	f := newFixture(t)
 	tr := f.offer(t, 100)
 	if _, err := f.importInto(f.mars, f.export(t, f.earth, f.mars)); err != nil {
 		t.Fatal(err)
 	}
-	f.removeTrust(t, f.earth, f.mars) // an open offer from before the check existed
+	f.revoke(t, f.mars, f.earth)
 	_, err := f.svc.AcceptTrade(f.admin, tr.ID)
 	wantStatus(t, err, http.StatusConflict, "accept")
 	if got := f.balance(t, f.mars, f.buyer); got != 1000 {
@@ -248,6 +252,26 @@ func TestAcceptNeedsMutualTrustAndDoesNotDebit(t *testing.T) {
 	}
 	if got := f.status(t, tr.ID); got != domain.StatusOfferReceived {
 		t.Fatalf("status %s", got)
+	}
+}
+
+func TestAcceptingAfterTheSellerColonyRevokedIsRefunded(t *testing.T) {
+	f := newFixture(t)
+	tr := f.offer(t, 100)
+	if _, err := f.importInto(f.mars, f.export(t, f.earth, f.mars)); err != nil {
+		t.Fatal(err)
+	}
+	f.revoke(t, f.earth, f.mars)
+	if _, err := f.svc.AcceptTrade(f.admin, tr.ID); err != nil { // Mars cannot know
+		t.Fatal(err)
+	}
+	for _, r := range [][2]string{{f.mars, f.earth}, {f.earth, f.mars}} {
+		if _, err := f.importInto(r[1], f.export(t, r[0], r[1])); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := f.balance(t, f.mars, f.buyer); got != 1000 || f.status(t, tr.ID) != domain.StatusRefunded {
+		t.Fatalf("balance %d, status %s", got, f.status(t, tr.ID))
 	}
 }
 

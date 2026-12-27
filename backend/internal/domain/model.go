@@ -48,7 +48,9 @@ type Colony struct {
 	// RevokedColonies holds the keys of formerly trusted peers. No new trade can
 	// start with them, but their messages about existing trades are still
 	// imported so that money in flight is refunded instead of stranded.
-	RevokedColonies    map[string]string   `json:"revoked_colonies,omitempty"`
+	RevokedColonies map[string]string `json:"revoked_colonies,omitempty"`
+	// PeerNames labels trusted peers, which may live on another server.
+	PeerNames          map[string]string   `json:"peer_names,omitempty"`
 	Accounts           map[string]*Account `json:"accounts"`
 	ProcessedEnvelopes map[string]bool     `json:"processed_envelopes"`
 	Outbox             []*Envelope         `json:"outbox"`
@@ -195,6 +197,9 @@ type OfferPayload struct {
 	CreatedAt       string `json:"created_at"`
 	ExpiresAt       string `json:"expires_at,omitempty"`
 	SellerSignature string `json:"seller_signature"`
+	// SellerPublicKey lets the buyer colony check the signature; the seller
+	// colony vouches for it by signing the envelope. Empty in older messages.
+	SellerPublicKey string `json:"seller_public_key,omitempty"`
 }
 
 type AcceptanceUserSignable struct {
@@ -212,6 +217,7 @@ type AcceptancePayload struct {
 	DebitAmount    int64  `json:"debit_amount"`
 	AcceptedAt     string `json:"accepted_at"`
 	BuyerSignature string `json:"buyer_signature"`
+	BuyerPublicKey string `json:"buyer_public_key,omitempty"` // see OfferPayload.SellerPublicKey
 }
 
 type SettlementPayload struct {
@@ -238,6 +244,7 @@ type CancelPayload struct {
 	BuyerColonyID  string `json:"buyer_colony_id"`
 	RequestedAt    string `json:"requested_at"`
 	BuyerSignature string `json:"buyer_signature"`
+	BuyerPublicKey string `json:"buyer_public_key,omitempty"` // see OfferPayload.SellerPublicKey
 }
 
 // RefundPayload is the seller colony's authoritative decision that it did NOT
@@ -315,7 +322,9 @@ type ColonyView struct {
 	Name               string            `json:"name"`
 	PublicKey          string            `json:"public_key"`
 	CreatedAt          string            `json:"created_at"`
+	Fingerprint        string            `json:"fingerprint"`
 	TrustedColonies    map[string]string `json:"trusted_colonies"`
+	PeerNames          map[string]string `json:"peer_names"`
 	NetObligations     map[string]int64  `json:"net_obligations"`
 	NetClaims          map[string]int64  `json:"net_claims"`
 	MintCap            int64             `json:"mint_cap"`

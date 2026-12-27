@@ -177,6 +177,18 @@ func TestPropertyLedgerConservation(t *testing.T) {
 			}
 
 			pick := func() string { return trades[rng.Intn(len(trades))] }
+			accepted := func() []string {
+				ids, _ := storage.StoreRead(f.svc.Store(), func(s *domain.AppState) ([]string, error) {
+					var ids []string
+					for _, id := range trades {
+						if s.Trades[id].Status == domain.StatusAcceptancePendingExport {
+							ids = append(ids, id)
+						}
+					}
+					return ids, nil
+				})
+				return ids
+			}
 			for step := 0; step < 250; step++ {
 				var what string
 				switch rng.Intn(11) {
@@ -219,7 +231,13 @@ func TestPropertyLedgerConservation(t *testing.T) {
 				case 7:
 					what = "cancel"
 					if len(trades) > 0 {
-						_, _ = f.svc.CancelTrade(f.admin, pick())
+						id := pick()
+						// Accepted trades are rare; without this the walk hardly
+						// ever reaches a refund decided by the seller colony.
+						if escrowed := accepted(); len(escrowed) > 0 && rng.Intn(4) != 0 {
+							id = escrowed[rng.Intn(len(escrowed))]
+						}
+						_, _ = f.svc.CancelTrade(f.admin, id)
 					}
 				case 8:
 					what = "clock+sweep"

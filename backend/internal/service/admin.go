@@ -38,7 +38,7 @@ func (s *Service) CreateColony(token string, req CreateColonyRequest) (domain.Co
 		if err != nil {
 			return domain.ColonyView{}, domain.InternalErr(err.Error())
 		}
-		colony := &domain.Colony{ID: colonyID, Name: name, PublicKey: pub, PrivateKey: priv, CreatedAt: domain.NowUTC(), TrustedColonies: map[string]string{colonyID: pub}, Accounts: map[string]*domain.Account{}, ProcessedEnvelopes: map[string]bool{}, Outbox: []*domain.Envelope{}, Ledger: []*domain.LedgerEntry{}, NetObligations: map[string]int64{}, NetClaims: map[string]int64{}, RevokedColonies: map[string]string{}}
+		colony := &domain.Colony{ID: colonyID, Name: name, PublicKey: pub, PrivateKey: priv, CreatedAt: domain.NowUTC(), TrustedColonies: map[string]string{colonyID: pub}, Accounts: map[string]*domain.Account{}, ProcessedEnvelopes: map[string]bool{}, Outbox: []*domain.Envelope{}, Ledger: []*domain.LedgerEntry{}, NetObligations: map[string]int64{}, NetClaims: map[string]int64{}, RevokedColonies: map[string]string{}, PeerNames: map[string]string{}}
 		state.Colonies[colony.ID] = colony
 		if err := appendLedger(colony, "colony_created", actor.ID, map[string]any{"colony_id": colony.ID, "name": colony.Name}); err != nil {
 			return domain.ColonyView{}, domain.InternalErr(err.Error())
@@ -47,11 +47,23 @@ func (s *Service) CreateColony(token string, req CreateColonyRequest) (domain.Co
 	})
 }
 
+// TrustPeer records a peer colony's key, taken from its card or, for a colony on
+// this server, looked up by ID.
 func (s *Service) TrustPeer(token, colonyID string, req TrustPeerRequest) (domain.ColonyView, error) {
-	if strings.TrimSpace(req.PeerColonyID) == "" {
-		return domain.ColonyView{}, domain.BadRequest("peer_colony_id is required")
+	peerID := strings.TrimSpace(req.PeerColonyID)
+	if req.Card != nil {
+		if err := req.Card.Validate(); err != nil {
+			return domain.ColonyView{}, domain.BadRequest(err.Error())
+		}
+		if peerID != "" && peerID != req.Card.ID {
+			return domain.ColonyView{}, domain.BadRequest("peer_colony_id does not match the card")
+		}
+		peerID = req.Card.ID
 	}
-	return storage.StoreUpdateScoped(s.store, storage.Scope{Tokens: []string{token}, Colonies: []string{colonyID, req.PeerColonyID}}, func(state *domain.AppState) (domain.ColonyView, error) {
+	if peerID == "" {
+		return domain.ColonyView{}, domain.BadRequest("card or peer_colony_id is required")
+	}
+	return storage.StoreUpdateScoped(s.store, storage.Scope{Tokens: []string{token}, Colonies: []string{colonyID, peerID}}, func(state *domain.AppState) (domain.ColonyView, error) {
 		actor, err := actorFromToken(state, token)
 		if err != nil {
 			return domain.ColonyView{}, err
@@ -60,20 +72,35 @@ func (s *Service) TrustPeer(token, colonyID string, req TrustPeerRequest) (domai
 		if colony == nil {
 			return domain.ColonyView{}, domain.NotFound("colony not found")
 		}
-		peer := state.Colonies[req.PeerColonyID]
-		if peer == nil {
-			return domain.ColonyView{}, domain.NotFound("peer colony not found")
-		}
 		if !canManageColony(actor, colonyID) {
 			return domain.ColonyView{}, domain.Forbidden("not allowed to trust peers for this colony")
 		}
-		colony.TrustedColonies[peer.ID] = peer.PublicKey
-		delete(colony.RevokedColonies, peer.ID)
-		if err := appendLedger(colony, "peer_trusted", actor.ID, map[string]any{"peer_colony_id": peer.ID}); err != nil {
+		card, hosted := req.Card, state.Colonies[peerID]
+		switch {
+		case card == nil && hosted == nil:
+			return domain.ColonyView{}, domain.NotFound("peer colony is not on this server; use its colony card")
+		case card == nil:
+			c := cardOf(hosted)
+			card = &c
+		case hosted != nil && hosted.PublicKey != card.PublicKey:
+			return domain.ColonyView{}, domain.BadRequest("the card's key is not the key of the colony with this id")
+		}
+		// Never swap a key silently: that is what an impostor would ask for.
+		if old := colony.TrustedColonies[peerID]; old != "" && old != card.PublicKey {
+			return domain.ColonyView{}, domain.Conflict("this peer is already trusted with a different key; revoke that trust first")
+		}
+		colony.TrustedColonies[peerID] = card.PublicKey
+		colony.PeerNames[peerID] = card.Name
+		delete(colony.RevokedColonies, peerID)
+		if err := appendLedger(colony, "peer_trusted", actor.ID, map[string]any{"peer_colony_id": peerID, "peer_name": card.Name, "fingerprint": domain.Fingerprint(peerID, card.PublicKey)}); err != nil {
 			return domain.ColonyView{}, domain.InternalErr(err.Error())
 		}
 		return toColonyView(colony), nil
 	})
+}
+
+func cardOf(c *domain.Colony) domain.ColonyCard {
+	return domain.ColonyCard{ID: c.ID, Name: c.Name, PublicKey: c.PublicKey, Fingerprint: domain.Fingerprint(c.ID, c.PublicKey)}
 }
 
 // RevokeTrust ends a trust link. New offers and acceptances stop at once. For

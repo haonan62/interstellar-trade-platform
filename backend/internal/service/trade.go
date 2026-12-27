@@ -70,7 +70,7 @@ func (s *Service) CreateOffer(token string, req CreateOfferRequest) (domain.Trad
 		if sellerColony == nil || buyerColony == nil {
 			return domain.TradeView{}, domain.NotFound("seller or buyer colony not found")
 		}
-		if err := requireMutualTrust(sellerColony, buyerColony); err != nil {
+		if err := requireTrust(sellerColony, buyerColony.ID); err != nil {
 			return domain.TradeView{}, err
 		}
 		tradeID, err := domain.NewID("trd")
@@ -84,7 +84,7 @@ func (s *Service) CreateOffer(token string, req CreateOfferRequest) (domain.Trad
 		if err != nil {
 			return domain.TradeView{}, domain.InternalErr(err.Error())
 		}
-		payload := domain.OfferPayload{TradeID: tradeID, Asset: asset, Price: req.Price, SellerUserID: seller.ID, SellerName: seller.DisplayName, SellerColonyID: seller.ColonyID, BuyerUserID: buyer.ID, BuyerName: buyer.DisplayName, BuyerColonyID: buyer.ColonyID, CreatedAt: createdAt, ExpiresAt: expiresAt, SellerSignature: sellerSig}
+		payload := domain.OfferPayload{TradeID: tradeID, Asset: asset, Price: req.Price, SellerUserID: seller.ID, SellerName: seller.DisplayName, SellerColonyID: seller.ColonyID, BuyerUserID: buyer.ID, BuyerName: buyer.DisplayName, BuyerColonyID: buyer.ColonyID, CreatedAt: createdAt, ExpiresAt: expiresAt, SellerSignature: sellerSig, SellerPublicKey: seller.PublicKey}
 		envID, err := domain.NewID("env")
 		if err != nil {
 			return domain.TradeView{}, domain.InternalErr(err.Error())
@@ -134,12 +134,7 @@ func (s *Service) AcceptTrade(token, tradeID string) (domain.TradeView, error) {
 		if buyerColony == nil {
 			return domain.TradeView{}, domain.NotFound("buyer colony not found")
 		}
-		sellerColony := state.Colonies[trade.SellerColonyID]
-		if sellerColony == nil {
-			return domain.TradeView{}, domain.NotFound("seller colony not found")
-		}
-		// Checked again here: offers made before the check existed may still be open.
-		if err := requireMutualTrust(sellerColony, buyerColony); err != nil {
+		if err := requireTrust(buyerColony, trade.SellerColonyID); err != nil {
 			return domain.TradeView{}, err
 		}
 		acc := buyerColony.Accounts[buyer.ID]
@@ -155,7 +150,7 @@ func (s *Service) AcceptTrade(token, tradeID string) (domain.TradeView, error) {
 		if err != nil {
 			return domain.TradeView{}, domain.InternalErr(err.Error())
 		}
-		payload := domain.AcceptancePayload{TradeID: trade.ID, BuyerUserID: buyer.ID, BuyerColonyID: buyer.ColonyID, DebitAmount: trade.Price, AcceptedAt: acceptedAt, BuyerSignature: buyerSig}
+		payload := domain.AcceptancePayload{TradeID: trade.ID, BuyerUserID: buyer.ID, BuyerColonyID: buyer.ColonyID, DebitAmount: trade.Price, AcceptedAt: acceptedAt, BuyerSignature: buyerSig, BuyerPublicKey: buyer.PublicKey}
 		envID, err := domain.NewID("env")
 		if err != nil {
 			return domain.TradeView{}, domain.InternalErr(err.Error())
@@ -197,7 +192,7 @@ func (s *Service) ExportBundle(token string, req ExportBundleRequest) (ExportBun
 		if colony == nil {
 			return ExportBundleResult{}, domain.NotFound("colony not found")
 		}
-		if _, ok := state.Colonies[req.ToColonyID]; !ok {
+		if key, _ := peerKey(colony, req.ToColonyID); key == "" && state.Colonies[req.ToColonyID] == nil {
 			return ExportBundleResult{}, domain.NotFound("destination colony not found")
 		}
 		messages, remaining := []*domain.Envelope{}, []*domain.Envelope{}
@@ -299,12 +294,11 @@ func (s *Service) ImportBundle(token string, req ImportBundleRequest) (ImportBun
 		if req.Bundle.ToColonyID != req.ColonyID {
 			return ImportBundleResult{}, domain.BadRequest("bundle destination does not match target colony")
 		}
-		source := state.Colonies[req.Bundle.FromColonyID]
-		if source == nil {
-			return ImportBundleResult{}, domain.NotFound("source colony not found")
-		}
-		trusted := trusts(target, source)
-		if !trusted && target.RevokedColonies[source.ID] != source.PublicKey {
+		// The source may be on another server: only its ID and the key the target
+		// holds for it are used, never the source's own data.
+		sourceID := req.Bundle.FromColonyID
+		sourceKey, trusted := peerKey(target, sourceID)
+		if sourceKey == "" {
 			return ImportBundleResult{}, domain.Forbidden("target colony does not trust the source colony")
 		}
 		result := ImportBundleResult{BundleID: req.Bundle.ID, ProcessedTypes: []string{}, Trades: []domain.TradeView{}}
@@ -313,14 +307,14 @@ func (s *Service) ImportBundle(token string, req ImportBundleRequest) (ImportBun
 			if env == nil {
 				continue
 			}
-			if env.ToColonyID != target.ID || env.FromColonyID != source.ID {
+			if env.ToColonyID != target.ID || env.FromColonyID != sourceID {
 				return ImportBundleResult{}, domain.BadRequest("bundle contains message with mismatched route")
 			}
 			if target.ProcessedEnvelopes[env.ID] {
 				result.SkippedDuplicates++
 				continue
 			}
-			if err := verifyEnvelope(source, env); err != nil {
+			if err := verifyEnvelope(sourceKey, env); err != nil {
 				return ImportBundleResult{}, domain.BadRequest(fmt.Sprintf("invalid envelope %s: %v", env.ID, err))
 			}
 			if env.Type == "offer" && !trusted {
@@ -329,7 +323,7 @@ func (s *Service) ImportBundle(token string, req ImportBundleRequest) (ImportBun
 				result.RefusedOffers++
 				continue
 			}
-			trade, kind, applied, err := importEnvelope(state, source, target, env)
+			trade, kind, applied, err := importEnvelope(state, sourceID, target, env)
 			if err != nil {
 				return ImportBundleResult{}, err
 			}
@@ -349,7 +343,7 @@ func (s *Service) ImportBundle(token string, req ImportBundleRequest) (ImportBun
 		result.GeneratedOutbox = len(target.Outbox) - generatedBefore
 		// The bundle itself is not stored: its ID is chosen by the caller, and
 		// stored bundles are what the source colony re-downloads.
-		if err := appendLedger(target, "bundle_imported", actor.ID, map[string]any{"bundle_id": req.Bundle.ID, "from_colony_id": source.ID, "imported_count": result.ImportedCount, "skipped_duplicates": result.SkippedDuplicates, "refused_offers": result.RefusedOffers}); err != nil {
+		if err := appendLedger(target, "bundle_imported", actor.ID, map[string]any{"bundle_id": req.Bundle.ID, "from_colony_id": sourceID, "imported_count": result.ImportedCount, "skipped_duplicates": result.SkippedDuplicates, "refused_offers": result.RefusedOffers}); err != nil {
 			return ImportBundleResult{}, domain.InternalErr(err.Error())
 		}
 		return result, nil
@@ -358,48 +352,49 @@ func (s *Service) ImportBundle(token string, req ImportBundleRequest) (ImportBun
 
 // importEnvelope applies one verified envelope. applied=false means the trade
 // had already passed this step and nothing was mutated.
-func importEnvelope(state *domain.AppState, source, target *domain.Colony, env *domain.Envelope) (*domain.Trade, string, bool, error) {
+func importEnvelope(state *domain.AppState, sourceID string, target *domain.Colony, env *domain.Envelope) (*domain.Trade, string, bool, error) {
 	switch env.Type {
 	case "offer":
-		trade, applied, err := importOffer(state, source, target, env)
+		trade, applied, err := importOffer(state, sourceID, target, env)
 		return trade, "offer", applied, err
 	case "acceptance":
-		trade, applied, err := importAcceptance(state, source, target, env)
+		trade, applied, err := importAcceptance(state, sourceID, target, env)
 		return trade, "acceptance", applied, err
 	case "settlement":
-		trade, applied, err := importSettlement(state, source, target, env)
+		trade, applied, err := importSettlement(state, sourceID, target, env)
 		return trade, "settlement", applied, err
 	case "cancel_request":
-		trade, applied, err := importCancel(state, source, target, env)
+		trade, applied, err := importCancel(state, sourceID, target, env)
 		return trade, "cancel_request", applied, err
 	case "refund":
-		trade, applied, err := importRefund(state, source, target, env)
+		trade, applied, err := importRefund(state, sourceID, target, env)
 		return trade, "refund", applied, err
 	default:
 		return nil, "", false, domain.BadRequest("unsupported envelope type")
 	}
 }
 
-func importOffer(state *domain.AppState, source, target *domain.Colony, env *domain.Envelope) (*domain.Trade, bool, error) {
+func importOffer(state *domain.AppState, sourceID string, target *domain.Colony, env *domain.Envelope) (*domain.Trade, bool, error) {
 	var payload domain.OfferPayload
 	if err := json.Unmarshal(env.Payload, &payload); err != nil {
 		return nil, false, domain.BadRequest("invalid offer payload")
 	}
-	if payload.SellerColonyID != source.ID || payload.BuyerColonyID != target.ID {
+	if payload.SellerColonyID != sourceID || payload.BuyerColonyID != target.ID {
 		return nil, false, domain.BadRequest("offer colonies do not match envelope route")
 	}
 	if !domain.ValidAmount(payload.Price) || strings.TrimSpace(payload.Asset) == "" {
 		return nil, false, domain.BadRequest("offer has invalid asset or price")
 	}
-	seller, buyer := state.Users[payload.SellerUserID], state.Users[payload.BuyerUserID]
-	if seller == nil || buyer == nil {
-		return nil, false, domain.NotFound("seller or buyer not found")
+	buyer := state.Users[payload.BuyerUserID]
+	if buyer == nil || buyer.ColonyID != target.ID {
+		return nil, false, domain.NotFound("the offer's buyer is not a user of this colony")
 	}
-	if seller.ColonyID != source.ID || buyer.ColonyID != target.ID {
-		return nil, false, domain.BadRequest("offer users do not belong to the stated colonies")
+	sellerKey, err := foreignUserKey(state, payload.SellerUserID, sourceID, payload.SellerPublicKey)
+	if err != nil {
+		return nil, false, err
 	}
 	signable := domain.OfferUserSignable{TradeID: payload.TradeID, Asset: payload.Asset, Price: payload.Price, SellerUserID: payload.SellerUserID, SellerColonyID: payload.SellerColonyID, BuyerUserID: payload.BuyerUserID, BuyerColonyID: payload.BuyerColonyID, CreatedAt: payload.CreatedAt, ExpiresAt: payload.ExpiresAt}
-	if err := domain.VerifyWithPublicKey(seller.PublicKey, signable, payload.SellerSignature); err != nil {
+	if err := domain.VerifyWithPublicKey(sellerKey, signable, payload.SellerSignature); err != nil {
 		return nil, false, domain.BadRequest("invalid seller signature")
 	}
 	trade := state.Trades[payload.TradeID]
@@ -417,36 +412,33 @@ func importOffer(state *domain.AppState, source, target *domain.Colony, env *dom
 		trade.OfferEnvelopeID = env.ID
 		trade.SellerSignature = payload.SellerSignature
 	}
-	if err := appendLedger(target, "trade_offer_imported", buyer.ID, map[string]any{"trade_id": trade.ID, "from_colony_id": source.ID, "offer_envelope_id": env.ID}); err != nil {
+	if err := appendLedger(target, "trade_offer_imported", buyer.ID, map[string]any{"trade_id": trade.ID, "from_colony_id": sourceID, "offer_envelope_id": env.ID}); err != nil {
 		return nil, false, domain.InternalErr(err.Error())
 	}
 	return trade, true, nil
 }
 
-func importAcceptance(state *domain.AppState, source, target *domain.Colony, env *domain.Envelope) (*domain.Trade, bool, error) {
+func importAcceptance(state *domain.AppState, sourceID string, target *domain.Colony, env *domain.Envelope) (*domain.Trade, bool, error) {
 	var payload domain.AcceptancePayload
 	if err := json.Unmarshal(env.Payload, &payload); err != nil {
 		return nil, false, domain.BadRequest("invalid acceptance payload")
 	}
-	if payload.BuyerColonyID != source.ID {
+	if payload.BuyerColonyID != sourceID {
 		return nil, false, domain.BadRequest("acceptance buyer colony does not match envelope source")
 	}
-	buyer := state.Users[payload.BuyerUserID]
-	if buyer == nil {
-		return nil, false, domain.NotFound("buyer not found")
-	}
-	if buyer.ColonyID != source.ID {
-		return nil, false, domain.BadRequest("buyer does not belong to the source colony")
+	buyerKey, err := foreignUserKey(state, payload.BuyerUserID, sourceID, payload.BuyerPublicKey)
+	if err != nil {
+		return nil, false, err
 	}
 	signable := domain.AcceptanceUserSignable{TradeID: payload.TradeID, BuyerUserID: payload.BuyerUserID, BuyerColonyID: payload.BuyerColonyID, DebitAmount: payload.DebitAmount, AcceptedAt: payload.AcceptedAt}
-	if err := domain.VerifyWithPublicKey(buyer.PublicKey, signable, payload.BuyerSignature); err != nil {
+	if err := domain.VerifyWithPublicKey(buyerKey, signable, payload.BuyerSignature); err != nil {
 		return nil, false, domain.BadRequest("invalid buyer signature")
 	}
 	trade := state.Trades[payload.TradeID]
 	if trade == nil {
 		return nil, false, domain.NotFound("trade not found")
 	}
-	if trade.SellerColonyID != target.ID || trade.BuyerColonyID != source.ID || trade.BuyerUserID != buyer.ID || trade.Price != payload.DebitAmount {
+	if trade.SellerColonyID != target.ID || trade.BuyerColonyID != sourceID || trade.BuyerUserID != payload.BuyerUserID || trade.Price != payload.DebitAmount {
 		return nil, false, domain.BadRequest("acceptance payload does not match trade")
 	}
 	seller := state.Users[trade.SellerUserID]
@@ -466,10 +458,10 @@ func importAcceptance(state *domain.AppState, source, target *domain.Colony, env
 			return nil, false, err
 		}
 		if late {
-			return decideRefund(source, target, trade, env, "acceptance arrived after offer expiry")
+			return decideRefund(sourceID, target, trade, env, "acceptance arrived after offer expiry")
 		}
-		if !trusts(target, source) { // take on no new claims against this peer
-			return decideRefund(source, target, trade, env, "trust was revoked before the acceptance arrived")
+		if target.TrustedColonies[sourceID] == "" { // take on no new claims against this peer
+			return decideRefund(sourceID, target, trade, env, "trust was revoked before the acceptance arrived")
 		}
 	case domain.StatusExpired, domain.StatusCancelled:
 		// The buyer was debited (AcceptanceEnvelopeID is only set by the buyer
@@ -477,7 +469,7 @@ func importAcceptance(state *domain.AppState, source, target *domain.Colony, env
 		if trade.AcceptanceEnvelopeID == "" {
 			return nil, false, domain.Conflict("acceptance for a closed offer without a recorded debit")
 		}
-		return decideRefund(source, target, trade, env, "offer was "+trade.Status+" before acceptance arrived")
+		return decideRefund(sourceID, target, trade, env, "offer was "+trade.Status+" before acceptance arrived")
 	default:
 		if domain.ClassifyStep(trade.Status, domain.StatusAcceptancePendingExport) == domain.StepTooEarly {
 			return nil, false, domain.Conflict("trade is " + trade.Status + ", expected " + domain.StatusAcceptancePendingExport)
@@ -489,17 +481,17 @@ func importAcceptance(state *domain.AppState, source, target *domain.Colony, env
 	if err != nil {
 		return nil, false, err
 	}
-	newClaims, err := domain.AddChecked(target.NetClaims[source.ID], trade.Price)
+	newClaims, err := domain.AddChecked(target.NetClaims[sourceID], trade.Price)
 	if err != nil {
 		return nil, false, err
 	}
 	settledAt := domain.NowUTC()
-	settlementPayload := domain.SettlementPayload{TradeID: trade.ID, SellerUserID: seller.ID, SellerColonyID: target.ID, CreditAmount: trade.Price, AcceptedFromColony: source.ID, SettledAt: settledAt}
+	settlementPayload := domain.SettlementPayload{TradeID: trade.ID, SellerUserID: seller.ID, SellerColonyID: target.ID, CreditAmount: trade.Price, AcceptedFromColony: sourceID, SettledAt: settledAt}
 	settlementEnvID, err := domain.NewID("env")
 	if err != nil {
 		return nil, false, domain.InternalErr(err.Error())
 	}
-	settlementEnv := &domain.Envelope{ID: settlementEnvID, Type: "settlement", FromColonyID: target.ID, ToColonyID: source.ID, Payload: domain.MustJSON(settlementPayload), CreatedAt: settledAt}
+	settlementEnv := &domain.Envelope{ID: settlementEnvID, Type: "settlement", FromColonyID: target.ID, ToColonyID: sourceID, Payload: domain.MustJSON(settlementPayload), CreatedAt: settledAt}
 	settlementEnv.ColonySignature, err = SignEnvelope(target, settlementEnv)
 	if err != nil {
 		return nil, false, domain.InternalErr(err.Error())
@@ -508,7 +500,7 @@ func importAcceptance(state *domain.AppState, source, target *domain.Colony, env
 		return nil, false, err
 	}
 	sellerAcc.Balance = newBalance
-	target.NetClaims[source.ID] = newClaims
+	target.NetClaims[sourceID] = newClaims
 	trade.AcceptedAt = payload.AcceptedAt
 	trade.AcceptanceEnvelopeID = env.ID
 	trade.BuyerSignature = payload.BuyerSignature
@@ -521,7 +513,7 @@ func importAcceptance(state *domain.AppState, source, target *domain.Colony, env
 	return trade, true, nil
 }
 
-func importSettlement(state *domain.AppState, source, target *domain.Colony, env *domain.Envelope) (*domain.Trade, bool, error) {
+func importSettlement(state *domain.AppState, sourceID string, target *domain.Colony, env *domain.Envelope) (*domain.Trade, bool, error) {
 	var payload domain.SettlementPayload
 	if err := json.Unmarshal(env.Payload, &payload); err != nil {
 		return nil, false, domain.BadRequest("invalid settlement payload")
@@ -530,11 +522,11 @@ func importSettlement(state *domain.AppState, source, target *domain.Colony, env
 	if trade == nil {
 		return nil, false, domain.NotFound("trade not found")
 	}
-	if payload.SellerColonyID != source.ID || payload.AcceptedFromColony != target.ID || payload.SellerUserID != trade.SellerUserID ||
-		trade.BuyerColonyID != target.ID || trade.SellerColonyID != source.ID || trade.Price != payload.CreditAmount {
+	if payload.SellerColonyID != sourceID || payload.AcceptedFromColony != target.ID || payload.SellerUserID != trade.SellerUserID ||
+		trade.BuyerColonyID != target.ID || trade.SellerColonyID != sourceID || trade.Price != payload.CreditAmount {
 		return nil, false, domain.BadRequest("settlement payload does not match trade")
 	}
-	newObligations, err := domain.AddChecked(target.NetObligations[source.ID], trade.Price)
+	newObligations, err := domain.AddChecked(target.NetObligations[sourceID], trade.Price)
 	if err != nil {
 		return nil, false, err
 	}
@@ -544,7 +536,7 @@ func importSettlement(state *domain.AppState, source, target *domain.Colony, env
 	}
 	// The payment leaves this colony's escrow and becomes a debt to the seller's
 	// colony, which recorded the matching claim when it credited the seller.
-	target.NetObligations[source.ID] = newObligations
+	target.NetObligations[sourceID] = newObligations
 	trade.SettledAt = payload.SettledAt
 	trade.CompletedAt = domain.NowUTC()
 	trade.SettlementEnvelopeID = env.ID

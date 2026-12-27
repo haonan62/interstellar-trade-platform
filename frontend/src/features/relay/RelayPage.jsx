@@ -11,6 +11,7 @@ import PageHeader from '../../components/PageHeader'
 import { LoadingButton } from '../../components/LoadingButton'
 import { useNotify } from '../../components/Notifications'
 import { fontMono } from '../../app/theme'
+import { peerName } from '../../lib/card'
 import { formatDateTime } from '../../lib/format'
 
 const MAX_BUNDLE_BYTES = 8 << 20 // server limit for /relay/import
@@ -54,7 +55,7 @@ function RecentExports({ colonyId, colonies }) {
   const exports = useExportedBundles(colonyId)
   const notify = useNotify()
   const [busy, setBusy] = useState('')
-  const name = (cid) => colonies.find((c) => c.id === cid)?.name ?? cid
+  const name = (cid) => peerName(colonies.find((c) => c.id === colonyId), cid, colonies)
   const again = async (bundleId) => {
     setBusy(bundleId)
     try {
@@ -96,6 +97,10 @@ function ExportCard({ colonies, sources }) {
   const notify = useNotify()
   const [from, setFrom] = useState(sources.length === 1 ? sources[0].id : '')
   const [to, setTo] = useState('')
+  const source = colonies.find((c) => c.id === from)
+  // Colonies on this server, and trusted peers elsewhere.
+  const elsewhere = Object.keys(source?.trusted_colonies ?? {}).filter((p) => !colonies.some((c) => c.id === p))
+  const destinations = [...colonies.filter((c) => c.id !== from), ...elsewhere.map((p) => ({ id: p, name: peerName(source, p, colonies) }))]
   const [bundle, setBundle] = useState(null)
   const [remaining, setRemaining] = useState(0)
   const exp = useAction(() => api.exportBundle({ colony_id: from, to_colony_id: to }), {
@@ -123,7 +128,7 @@ function ExportCard({ colonies, sources }) {
           {exp.error && <Alert severity="error">{exp.error.message}</Alert>}
           <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
             <ColonySelect label="From colony" value={from} onChange={setFrom} options={sources} />
-            <ColonySelect label="To colony" value={to} onChange={setTo} options={colonies.filter((c) => c.id !== from)} />
+            <ColonySelect label="To colony" value={to} onChange={setTo} options={destinations} />
           </Stack>
           <LoadingButton variant="contained" loading={exp.isPending} disabled={!from || !to} onClick={() => exp.mutate()} startIcon={<FileUploadOutlined />}>
             Generate bundle

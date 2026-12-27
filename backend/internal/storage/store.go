@@ -160,6 +160,9 @@ func ensureColonyMaps(c *domain.Colony) {
 	if c.RevokedColonies == nil {
 		c.RevokedColonies = map[string]string{}
 	}
+	if c.PeerNames == nil {
+		c.PeerNames = map[string]string{}
+	}
 	if c.Accounts == nil {
 		c.Accounts = map[string]*domain.Account{}
 	}

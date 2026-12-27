@@ -8,7 +8,8 @@ import (
 
 // bundleScope derives the rows an import touches from the bundle itself: the
 // two colonies (locked), the envelope IDs (idempotency lookups) and every
-// trade/user the payloads reference.
+// trade/user the payloads reference. The source colony is loaded only for
+// display names and to accept older messages; imports do not depend on it.
 func bundleScope(token string, req ImportBundleRequest) storage.Scope {
 	sc := storage.Scope{Tokens: []string{token}, Colonies: []string{req.ColonyID, req.Bundle.FromColonyID}}
 	for _, env := range req.Bundle.Messages {

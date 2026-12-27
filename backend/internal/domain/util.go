@@ -140,6 +140,10 @@ func VerifyWithPublicKey(publicKeyB64 string, signable any, sigB64 string) error
 	if err != nil {
 		return err
 	}
+	// Keys can come from peers, and ed25519.Verify panics on a wrong length.
+	if len(pubBytes) != ed25519.PublicKeySize {
+		return fmt.Errorf("invalid public key")
+	}
 	sigBytes, err := base64.StdEncoding.DecodeString(sigB64)
 	if err != nil {
 		return err

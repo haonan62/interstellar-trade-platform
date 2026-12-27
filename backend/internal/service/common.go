@@ -42,7 +42,9 @@ type CreateColonyRequest struct {
 	Name string `json:"name"`
 }
 type TrustPeerRequest struct {
-	PeerColonyID string `json:"peer_colony_id"`
+	// PeerColonyID names a colony on this server. For any other, give its card.
+	PeerColonyID string             `json:"peer_colony_id"`
+	Card         *domain.ColonyCard `json:"card,omitempty"`
 }
 type CreateUserRequest struct {
 	Username    string   `json:"username"`
@@ -106,20 +108,47 @@ func canRelay(actor *domain.User, colonyID string) bool {
 	return actor != nil && (domain.HasRole(actor, "super_admin") || (actor.ColonyID == colonyID && (domain.HasRole(actor, "colony_admin") || domain.HasRole(actor, "relay_operator"))))
 }
 
-// trusts reports whether c currently trusts peer's key.
-func trusts(c, peer *domain.Colony) bool { return c.TrustedColonies[peer.ID] == peer.PublicKey }
-
-// requireMutualTrust fails unless both colonies trust each other's current key.
-// Money must not move otherwise: imports are refused without trust, so a
-// debited buyer could be neither settled nor refunded.
-func requireMutualTrust(a, b *domain.Colony) error {
-	for _, p := range [][2]*domain.Colony{{a, b}, {b, a}} {
-		if !trusts(p[0], p[1]) {
-			return domain.Conflict(p[0].Name + " does not trust " + p[1].Name + "; both colonies must trust each other before they can trade")
-		}
+// requireTrust fails unless c trusts peerID. A colony checks only its own list,
+// because it cannot know its peer's. That is enough to keep money safe: a seller
+// colony trusts the buyer's colony when it makes an offer, and if it has revoked
+// that trust since, it refunds the acceptance and the refund is still imported.
+func requireTrust(c *domain.Colony, peerID string) error {
+	if c.TrustedColonies[peerID] == "" {
+		return domain.Conflict(c.Name + " does not trust the other colony; trust it before trading")
 	}
 	return nil
 }
+
+// peerKey returns the key c holds for a peer. Messages from a revoked peer are
+// still verified, so that trades in progress can finish.
+func peerKey(c *domain.Colony, peerID string) (key string, trusted bool) {
+	if key = c.TrustedColonies[peerID]; key != "" {
+		return key, true
+	}
+	return c.RevokedColonies[peerID], false
+}
+
+// foreignUserKey returns the key to check a peer's user signature with. The peer
+// colony vouches for the key in its message; this server does not need to know
+// the user. Messages from before keys were included fall back to a user hosted here.
+func foreignUserKey(state *domain.AppState, userID, colonyID, keyInMessage string) (string, error) {
+	if userID == "" {
+		return "", domain.BadRequest("message does not name the user")
+	}
+	if u := state.Users[userID]; u != nil {
+		if u.ColonyID != colonyID {
+			return "", domain.BadRequest("user does not belong to the source colony")
+		}
+		if keyInMessage == "" {
+			return u.PublicKey, nil
+		}
+	}
+	if keyInMessage == "" {
+		return "", domain.BadRequest("message does not include the user's public key")
+	}
+	return keyInMessage, nil
+}
+
 func userExistsByUsername(state *domain.AppState, username string) bool {
 	return findUserByUsername(state, username) != nil
 }
@@ -242,6 +271,6 @@ func appendLedger(colony *domain.Colony, typ, actorUserID string, payload any) e
 func SignEnvelope(colony *domain.Colony, env *domain.Envelope) (string, error) {
 	return domain.SignWithPrivateKey(colony.PrivateKey, domain.EnvelopeSignable{ID: env.ID, Type: env.Type, FromColonyID: env.FromColonyID, ToColonyID: env.ToColonyID, Payload: env.Payload, CreatedAt: env.CreatedAt})
 }
-func verifyEnvelope(colony *domain.Colony, env *domain.Envelope) error {
-	return domain.VerifyWithPublicKey(colony.PublicKey, domain.EnvelopeSignable{ID: env.ID, Type: env.Type, FromColonyID: env.FromColonyID, ToColonyID: env.ToColonyID, Payload: env.Payload, CreatedAt: env.CreatedAt}, env.ColonySignature)
+func verifyEnvelope(publicKey string, env *domain.Envelope) error {
+	return domain.VerifyWithPublicKey(publicKey, domain.EnvelopeSignable{ID: env.ID, Type: env.Type, FromColonyID: env.FromColonyID, ToColonyID: env.ToColonyID, Payload: env.Payload, CreatedAt: env.CreatedAt}, env.ColonySignature)
 }

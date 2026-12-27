@@ -22,7 +22,8 @@ export const api = {
   // colonies
   colonies: () => json('/api/v1/colonies'),
   createColony: (body) => post('/api/v1/colonies', body),
-  trustPeer: (colonyId, peerColonyId) => post(`/api/v1/colonies/${id(colonyId)}/trust`, { peer_colony_id: peerColonyId }),
+  // body: { peer_colony_id } for a colony on this server, or { card }
+  trustPeer: (colonyId, body) => post(`/api/v1/colonies/${id(colonyId)}/trust`, body),
   revokeTrust: (colonyId, peerColonyId) => post(`/api/v1/colonies/${id(colonyId)}/trust/revoke`, { peer_colony_id: peerColonyId }),
   // 200 = applied, 202 = proposed (dual control)
   setPolicy: (colonyId, body) => request(`/api/v1/colonies/${id(colonyId)}/policy`, { method: 'POST', body }),

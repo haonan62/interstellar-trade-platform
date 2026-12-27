@@ -1,6 +1,6 @@
 # Separating the colonies (design, partly implemented)
 
-Status: step 1 is implemented; the rest is a proposal (2026-12-27). The four decisions at the end need an answer before step 3 starts; step 2 does not depend on them.
+Status: steps 1 and 2 are implemented; the rest is a proposal (2026-12-27). The four decisions at the end need an answer before step 3 starts.
 
 ## Problem
 
@@ -9,8 +9,8 @@ The product promises that colonies share nothing except signed bundles. In the c
 | Shared today | Where | Effect |
 |---|---|---|
 | One trade record for both sides | `trades` table, `AppState.Trades` | Accepting, cancelling or expiring on one side is visible on the other at once. A seller's cancel instantly blocks the buyer. |
-| One user table | `importOffer`, `importAcceptance`, `importCancel` | The receiving colony looks up the sender's public key itself; the bundle does not carry it. |
-| Peer's trust list and key | `requireMutualTrust`, `TrustPeer` | A colony reads its peer's settings directly. |
+| One user table (fixed in step 2) | `importOffer`, `importAcceptance`, `importCancel` | The receiving colony looked up the sender's public key itself; the bundle did not carry it. |
+| Peer's trust list and key (fixed in step 2) | `requireMutualTrust`, `TrustPeer` | A colony read its peer's settings directly. |
 | Peer's books (fixed in step 1) | `importAcceptance` wrote `source.NetObligations` | The seller colony edited the buyer colony's accounts. |
 | Force refund | `applyRefund` | It is safe today only because the shared status stops the seller colony from crediting afterwards. With separate records, the same action would create money. |
 
@@ -59,7 +59,7 @@ The obligation is recorded at the settlement import, by the buyer colony itself.
 
 - An offer carries the seller's public key. The seller colony's signature vouches for it, so the buyer colony needs no access to foreign users. Acceptances and cancel requests carry the buyer's key in the same way.
 - Trust is set up by exchanging a "colony card" (ID, name, public key, fingerprint). An administrator compares the fingerprint over another channel.
-- Each colony checks only its own trust list. This is sufficient: the seller colony trusted the peer when it made the offer, and if it has revoked since, the acceptance is refunded and the refund is still accepted. Trust revocation, just added, is what makes this work.
+- Each colony checks only its own trust list. This is sufficient: the seller colony trusted the peer when it made the offer, and if it has revoked since, the acceptance is refunded and the refund is still accepted. Trust revocation is what makes this work. The one gap is an offer from before trust was checked at all: accepting it debits the buyer, and the seller colony must trust the peer before it can import the acceptance.
 - **Delivery (last step):** messages get a sequence number per route, and every bundle says how far the sender has received the other direction. Unconfirmed messages are exported again automatically, which replaces noticing a loss by hand.
 - New fields are optional and omitted when empty, so signatures on existing messages remain valid.
 
@@ -83,7 +83,7 @@ A force-refunded trade needs care: its acceptance may still be waiting for expor
 ## Steps, one pull request each
 
 1. **Local books (done).** Record the obligation at settlement import; check the per-colony equation in the integrity check and the random-operations test.
-2. **Self-contained messages.** Carry public keys; set up trust with colony cards.
+2. **Self-contained messages (done).** Carry public keys; set up trust with colony cards. A server can already verify and accept an offer from a colony it does not host. The full trade across servers needs steps 3 and 4.
 3. **Separate trade records.** The two state machines, `offer_withdrawn`, held messages, the migration and the new force refund. This is the largest and riskiest step.
 4. **Enforce it.** Handlers receive one colony instead of the whole state; add the two-server test. Imports then lock one colony instead of two.
 5. **Confirmed delivery.** Sequence numbers and automatic re-export.

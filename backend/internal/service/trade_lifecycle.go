@@ -37,14 +37,14 @@ func acceptedAfterExpiry(t *domain.Trade, acceptedAt string) (bool, error) {
 // decideRefund records the seller colony's decision NOT to credit the seller
 // and emits a signed refund envelope to the buyer colony. No balance changes
 // here: the buyer is credited only when the refund envelope is imported.
-func decideRefund(source, target *domain.Colony, trade *domain.Trade, trigger *domain.Envelope, reason string) (*domain.Trade, bool, error) {
+func decideRefund(sourceID string, target *domain.Colony, trade *domain.Trade, trigger *domain.Envelope, reason string) (*domain.Trade, bool, error) {
 	decidedAt := domain.NowUTC()
-	payload := domain.RefundPayload{TradeID: trade.ID, BuyerUserID: trade.BuyerUserID, BuyerColonyID: source.ID, SellerColonyID: target.ID, RefundAmount: trade.Price, Reason: reason, DecidedAt: decidedAt}
+	payload := domain.RefundPayload{TradeID: trade.ID, BuyerUserID: trade.BuyerUserID, BuyerColonyID: sourceID, SellerColonyID: target.ID, RefundAmount: trade.Price, Reason: reason, DecidedAt: decidedAt}
 	envID, err := domain.NewID("env")
 	if err != nil {
 		return nil, false, domain.InternalErr(err.Error())
 	}
-	env := &domain.Envelope{ID: envID, Type: "refund", FromColonyID: target.ID, ToColonyID: source.ID, Payload: domain.MustJSON(payload), CreatedAt: decidedAt}
+	env := &domain.Envelope{ID: envID, Type: "refund", FromColonyID: target.ID, ToColonyID: sourceID, Payload: domain.MustJSON(payload), CreatedAt: decidedAt}
 	if env.ColonySignature, err = SignEnvelope(target, env); err != nil {
 		return nil, false, domain.InternalErr(err.Error())
 	}
@@ -67,32 +67,32 @@ func decideRefund(source, target *domain.Colony, trade *domain.Trade, trigger *d
 
 // importCancel runs on the SELLER colony. If it has not yet credited the
 // acceptance it decides a refund; if it already credited, the request is moot.
-func importCancel(state *domain.AppState, source, target *domain.Colony, env *domain.Envelope) (*domain.Trade, bool, error) {
+func importCancel(state *domain.AppState, sourceID string, target *domain.Colony, env *domain.Envelope) (*domain.Trade, bool, error) {
 	var payload domain.CancelPayload
 	if err := json.Unmarshal(env.Payload, &payload); err != nil {
 		return nil, false, domain.BadRequest("invalid cancel payload")
 	}
-	if payload.BuyerColonyID != source.ID {
+	if payload.BuyerColonyID != sourceID {
 		return nil, false, domain.BadRequest("cancel buyer colony does not match envelope source")
 	}
-	buyer := state.Users[payload.BuyerUserID]
-	if buyer == nil || buyer.ColonyID != source.ID {
-		return nil, false, domain.BadRequest("cancel buyer unknown or not in source colony")
+	buyerKey, err := foreignUserKey(state, payload.BuyerUserID, sourceID, payload.BuyerPublicKey)
+	if err != nil {
+		return nil, false, err
 	}
 	signable := domain.CancelUserSignable{TradeID: payload.TradeID, BuyerUserID: payload.BuyerUserID, BuyerColonyID: payload.BuyerColonyID, RequestedAt: payload.RequestedAt}
-	if err := domain.VerifyWithPublicKey(buyer.PublicKey, signable, payload.BuyerSignature); err != nil {
+	if err := domain.VerifyWithPublicKey(buyerKey, signable, payload.BuyerSignature); err != nil {
 		return nil, false, domain.BadRequest("invalid buyer signature")
 	}
 	trade := state.Trades[payload.TradeID]
 	if trade == nil {
 		return nil, false, domain.NotFound("trade not found")
 	}
-	if trade.SellerColonyID != target.ID || trade.BuyerColonyID != source.ID || trade.BuyerUserID != buyer.ID {
+	if trade.SellerColonyID != target.ID || trade.BuyerColonyID != sourceID || trade.BuyerUserID != payload.BuyerUserID {
 		return nil, false, domain.BadRequest("cancel payload does not match trade")
 	}
 	switch domain.ClassifyStep(trade.Status, domain.StatusAcceptancePendingExport) {
 	case domain.StepApply:
-		return decideRefund(source, target, trade, env, "cancel requested by buyer before acceptance was credited")
+		return decideRefund(sourceID, target, trade, env, "cancel requested by buyer before acceptance was credited")
 	case domain.StepTooEarly:
 		return nil, false, domain.Conflict("trade is " + trade.Status + "; nothing to cancel yet")
 	default:
@@ -131,7 +131,7 @@ func applyRefund(state *domain.AppState, trade *domain.Trade, actorID, ledgerTyp
 }
 
 // importRefund runs on the BUYER colony.
-func importRefund(state *domain.AppState, source, target *domain.Colony, env *domain.Envelope) (*domain.Trade, bool, error) {
+func importRefund(state *domain.AppState, sourceID string, target *domain.Colony, env *domain.Envelope) (*domain.Trade, bool, error) {
 	var payload domain.RefundPayload
 	if err := json.Unmarshal(env.Payload, &payload); err != nil {
 		return nil, false, domain.BadRequest("invalid refund payload")
@@ -140,8 +140,8 @@ func importRefund(state *domain.AppState, source, target *domain.Colony, env *do
 	if trade == nil {
 		return nil, false, domain.NotFound("trade not found")
 	}
-	if payload.SellerColonyID != source.ID || payload.BuyerColonyID != target.ID ||
-		trade.SellerColonyID != source.ID || trade.BuyerColonyID != target.ID ||
+	if payload.SellerColonyID != sourceID || payload.BuyerColonyID != target.ID ||
+		trade.SellerColonyID != sourceID || trade.BuyerColonyID != target.ID ||
 		trade.BuyerUserID != payload.BuyerUserID || trade.Price != payload.RefundAmount {
 		return nil, false, domain.BadRequest("refund payload does not match trade")
 	}
@@ -208,7 +208,7 @@ func (s *Service) CancelTrade(token, tradeID string) (domain.TradeView, error) {
 			if err != nil {
 				return domain.TradeView{}, domain.InternalErr(err.Error())
 			}
-			payload := domain.CancelPayload{TradeID: trade.ID, BuyerUserID: buyer.ID, BuyerColonyID: buyer.ColonyID, RequestedAt: requestedAt, BuyerSignature: sig}
+			payload := domain.CancelPayload{TradeID: trade.ID, BuyerUserID: buyer.ID, BuyerColonyID: buyer.ColonyID, RequestedAt: requestedAt, BuyerSignature: sig, BuyerPublicKey: buyer.PublicKey}
 			envID, err := domain.NewID("env")
 			if err != nil {
 				return domain.TradeView{}, domain.InternalErr(err.Error())
