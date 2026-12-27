@@ -185,6 +185,7 @@ Auth          POST /auth/login  /auth/logout       GET  /auth/me
 Integrity     GET  /integrity
 Overview      GET  /dashboard  /colonies  /accounts  /trades  /trades/{id}  /ledger?colony_id=&limit=&before_seq=
 Colonies      POST /colonies   /colonies/{id}/trust   /colonies/{id}/trust/revoke   /colonies/{id}/policy
+              GET  /colonies/{id}/delivery           (messages not confirmed yet)
               GET  /colonies/{id}/held               POST /colonies/{id}/held/{envelope}/retry | /discard
 Users         GET  /users      POST /users
               POST /users/{id}/active  /users/{id}/roles  /users/{id}/reset-password  /users/{id}/mfa/reset
@@ -192,7 +193,7 @@ Money         POST /accounts/mint
 Trades        POST /trades/offers  /trades/{id}/accept  /trades/{id}/cancel  /trades/{id}/force-refund
 Approvals     GET  /approvals      POST /approvals/{id}/approve  /approvals/{id}/reject
 Relay         POST /relay/export   /relay/import
-              GET  /relay/bundles?colony_id=         GET  /relay/bundles/{id}   (re-download a lost export)
+              GET  /relay/bundles?colony_id=         GET  /relay/bundles/{id}   (for a peer restored from a backup)
 ```
 
 ## Documentation

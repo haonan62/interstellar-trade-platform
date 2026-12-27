@@ -4,7 +4,7 @@ import FileDownloadOutlined from '@mui/icons-material/FileDownloadOutlined'
 import FileUploadOutlined from '@mui/icons-material/FileUploadOutlined'
 import ContentCopyOutlined from '@mui/icons-material/ContentCopyOutlined'
 import { api } from '../../api/endpoints'
-import { useAction, useColonies, useExportedBundles, useHeldMessages } from '../../api/queries'
+import { useAction, useColonies, useDelivery, useExportedBundles, useHeldMessages } from '../../api/queries'
 import { useSession } from '../../auth/SessionProvider'
 import { canManageColony, hasRole } from '../../auth/permissions'
 import PageHeader from '../../components/PageHeader'
@@ -51,8 +51,44 @@ function downloadBundle(bundle) {
   URL.revokeObjectURL(url)
 }
 
-// Earlier exports, so a bundle lost on the way can be sent again.
-function RecentExports({ colonyId, colonies }) {
+// What a colony still has to export: messages without a confirmation, and
+// confirmations for messages that arrived.
+function DeliveryStatus({ colonyId, colonies }) {
+  const delivery = useDelivery(colonyId)
+  const source = colonies.find((c) => c.id === colonyId)
+  if (!colonyId) return null
+  if (delivery.error) return <Alert severity="error">{delivery.error.message}</Alert>
+  if (!delivery.data) return null
+  return (
+    <Box>
+      <Typography variant="subtitle2">Delivery</Typography>
+      <Typography variant="body2" color="text.secondary">
+        {delivery.data.length
+          ? 'Every export includes all messages that the other colony has not confirmed. If a bundle was lost, export again.'
+          : 'Everything is delivered and confirmed. Nothing to export.'}
+      </Typography>
+      <List dense disablePadding sx={{ maxHeight: 240, overflowY: 'auto' }}>
+        {delivery.data.map((d) => (
+          <ListItem key={d.peer_colony_id} disableGutters>
+            <ListItemText
+              primary={`${peerName(source, d.peer_colony_id, colonies)}: ${d.unconfirmed} unconfirmed message(s)`}
+              secondary={[
+                d.oldest_created_at && `oldest from ${formatDateTime(d.oldest_created_at)}`,
+                d.receipts_due > 0 && `the next export confirms ${d.receipts_due} received message(s)`,
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            />
+          </ListItem>
+        ))}
+      </List>
+    </Box>
+  )
+}
+
+// Bundles the server keeps: confirmed messages, and exports from before messages
+// were confirmed. Neither is sent again by itself.
+function StoredBundles({ colonyId, colonies }) {
   const exports = useExportedBundles(colonyId)
   const notify = useNotify()
   const [busy, setBusy] = useState('')
@@ -71,9 +107,9 @@ function RecentExports({ colonyId, colonies }) {
   if (!exports.data?.length) return null
   return (
     <Box>
-      <Typography variant="subtitle2">Recent exports</Typography>
+      <Typography variant="subtitle2">Stored bundles</Typography>
       <Typography variant="body2" color="text.secondary">
-        If a bundle was lost, download it again. Importing the same bundle twice is safe.
+        Messages that are not sent again automatically. Only needed if the other colony lost them, for example after restoring a backup. Importing twice is safe.
       </Typography>
       <List dense disablePadding sx={{ maxHeight: 240, overflowY: 'auto' }}>
         {exports.data.map((b) => (
@@ -123,7 +159,7 @@ function ExportCard({ colonies, sources }) {
   }
   return (
     <Card sx={{ height: '100%' }}>
-      <CardHeader title="Export outbound bundle" subheader="Collect signed envelopes waiting to leave a colony." />
+      <CardHeader title="Export outbound bundle" subheader="Collect the signed messages that another colony has not confirmed yet." />
       <Divider />
       <CardContent>
         <Stack spacing={2}>
@@ -146,7 +182,8 @@ function ExportCard({ colonies, sources }) {
           {bundle && (
             <>
               <Typography variant="body2" color="text.secondary">
-                {bundle.messages?.length ?? 0} message(s). Carry this file to the destination colony and import it there.
+                {bundle.messages?.length ?? 0} message(s)
+                {bundle.receipt ? ' and confirmations for received messages' : ''}. Carry this file to the destination colony and import it there.
               </Typography>
               {remaining > 0 && (
                 <Alert severity="warning">
@@ -164,7 +201,8 @@ function ExportCard({ colonies, sources }) {
               </Stack>
             </>
           )}
-          <RecentExports colonyId={from} colonies={colonies} />
+          <DeliveryStatus colonyId={from} colonies={colonies} />
+          <StoredBundles colonyId={from} colonies={colonies} />
         </Stack>
       </CardContent>
     </Card>
@@ -222,6 +260,7 @@ function ImportCard({ targets }) {
           {result && (
             <Alert severity="success">
               Imported {result.imported_count} message(s)
+              {result.confirmed ? `, ${result.confirmed} sent message(s) confirmed` : ''}
               {result.skipped_duplicates ? `, skipped ${result.skipped_duplicates} duplicate(s)` : ''}
               {result.refused_offers ? `, refused ${result.refused_offers} offer(s) because trust was revoked` : ''}
               {result.held ? `, held ${result.held} for an administrator (see below)` : ''}
@@ -274,7 +313,7 @@ function HeldMessages({ colony, colonies, canResolve }) {
     <Card sx={{ mt: 2 }}>
       <CardHeader
         title={`Messages held by ${colony.name}`}
-        subheader="They are valid but do not fit this colony's records yet. Import missing bundles first; they are then applied automatically."
+        subheader="This colony could not apply them. If an earlier bundle is missing, import it first; they are then applied automatically."
       />
       <Divider />
       <List dense disablePadding>

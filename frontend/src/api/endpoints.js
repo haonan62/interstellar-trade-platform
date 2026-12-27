@@ -63,6 +63,7 @@ export const api = {
   exportedBundles: (colonyId) => json(`/api/v1/relay/bundles?${new URLSearchParams({ colony_id: colonyId })}`),
   exportedBundle: (bundleId) => json(`/api/v1/relay/bundles/${id(bundleId)}`),
   importBundle: (body) => post('/api/v1/relay/import', body),
+  delivery: (colonyId) => json(`/api/v1/colonies/${id(colonyId)}/delivery`),
   heldMessages: (colonyId) => json(`/api/v1/colonies/${id(colonyId)}/held`),
   retryHeld: (colonyId, envelopeId) => post(`/api/v1/colonies/${id(colonyId)}/held/${id(envelopeId)}/retry`),
   discardHeld: (colonyId, envelopeId) => post(`/api/v1/colonies/${id(colonyId)}/held/${id(envelopeId)}/discard`),

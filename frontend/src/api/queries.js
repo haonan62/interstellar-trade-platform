@@ -15,6 +15,7 @@ export const keys = {
   ledger: (colonyId) => ['ledger', colonyId],
   integrity: ['integrity'],
   bundles: (colonyId) => ['bundles', colonyId],
+  delivery: (colonyId) => ['delivery', colonyId],
   held: (colonyId) => ['held', colonyId],
 }
 
@@ -32,6 +33,8 @@ export const useLedger = (colonyId) =>
 export const useIntegrity = () => useQuery({ queryKey: keys.integrity, queryFn: api.integrity, retry: false })
 export const useExportedBundles = (colonyId) =>
   useQuery({ queryKey: keys.bundles(colonyId), queryFn: () => api.exportedBundles(colonyId), select: asArray, enabled: !!colonyId })
+export const useDelivery = (colonyId) =>
+  useQuery({ queryKey: keys.delivery(colonyId), queryFn: () => api.delivery(colonyId), select: asArray, enabled: !!colonyId })
 export const useHeldMessages = (colonyId) =>
   useQuery({ queryKey: keys.held(colonyId), queryFn: () => api.heldMessages(colonyId), select: asArray, enabled: !!colonyId })
 
