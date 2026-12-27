@@ -28,8 +28,8 @@ MARS=$(curl -sS -X POST "$BASE_URL/api/v1/colonies" -H "Authorization: Bearer $T
 EARTH_ID=$(extract "$EARTH" id)
 MARS_ID=$(extract "$MARS" id)
 
-curl -sS -X POST "$BASE_URL/api/v1/colonies/$EARTH_ID/trust" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d "{\"peer_colony_id\":\"$MARS_ID\"}" >/dev/null
-curl -sS -X POST "$BASE_URL/api/v1/colonies/$MARS_ID/trust" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d "{\"peer_colony_id\":\"$EARTH_ID\"}" >/dev/null
+curl -sS -X POST "$BASE_URL/api/v1/colonies/$EARTH_ID/trust" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d "{\"peer_colony_id\":\"$MARS_ID\",\"credit_limit\":10000}" >/dev/null
+curl -sS -X POST "$BASE_URL/api/v1/colonies/$MARS_ID/trust" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d "{\"peer_colony_id\":\"$EARTH_ID\",\"credit_limit\":10000}" >/dev/null
 
 ALICE=$(curl -sS -X POST "$BASE_URL/api/v1/users" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d "{\"username\":\"alice\",\"display_name\":\"Alice\",\"password\":\"Password123\",\"colony_id\":\"$EARTH_ID\",\"roles\":[\"colony_admin\",\"trader\",\"relay_operator\"]}")
 BOB=$(curl -sS -X POST "$BASE_URL/api/v1/users" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d "{\"username\":\"bob\",\"display_name\":\"Bob\",\"password\":\"Password123\",\"colony_id\":\"$MARS_ID\",\"roles\":[\"colony_admin\",\"trader\",\"relay_operator\"]}")

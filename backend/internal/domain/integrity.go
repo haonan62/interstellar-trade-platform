@@ -51,17 +51,24 @@ func CheckBooks(c *Colony, balances, escrow int64) ColonyBooks {
 
 // MoneyIntegrity checks balances + escrow == minted + external across all
 // colonies on this server. Escrow leaves out payments the seller colony has
-// already credited. External is what colonies on other servers owe, net.
+// already credited. External is what colonies on other servers owe
+// for trades, net and before payments, which change no balance.
 type MoneyIntegrity struct {
 	Balances int64  `json:"balances"`
 	Escrow   int64  `json:"escrow"`
 	Minted   int64  `json:"minted"`
 	External int64  `json:"external,omitempty"`
 	Problem  string `json:"problem,omitempty"`
+
+	seen map[string]*Colony
 }
 
 // AddColony adds a colony's supply and its dealings with colonies elsewhere.
 func (m *MoneyIntegrity) AddColony(c *Colony, hosted func(id string) bool) {
+	if m.seen == nil {
+		m.seen = map[string]*Colony{}
+	}
+	m.seen[c.ID] = c
 	m.Minted += c.MintedTotal
 	for peer, v := range c.NetClaims {
 		if !hosted(peer) {
@@ -75,10 +82,38 @@ func (m *MoneyIntegrity) AddColony(c *Colony, hosted func(id string) bool) {
 	}
 }
 
+// checkPeers: a debtor hosted here cannot know of more trades or payments than
+// the creditor recorded, and if both know the same number the sums are equal.
+func (m *MoneyIntegrity) checkPeers() {
+	for _, creditor := range m.seen {
+		for _, debtor := range m.seen {
+			var c, d PeerDealings
+			if x := creditor.PeerDealings[debtor.ID]; x != nil {
+				c = *x
+			}
+			if x := debtor.PeerDealings[creditor.ID]; x != nil {
+				d = *x
+			}
+			for _, p := range []struct {
+				what           string
+				recorded, told Tally
+			}{
+				{"trades", Tally{c.Claims, creditor.NetClaims[debtor.ID]}, Tally{d.Obligations, debtor.NetObligations[creditor.ID]}},
+				{"payments", c.Received, d.Made},
+			} {
+				if p.told.Count > p.recorded.Count || p.told.Sum > p.recorded.Sum || (p.told.Count == p.recorded.Count && p.told.Sum != p.recorded.Sum) {
+					m.Problem = fmt.Sprintf("%s of %s with %s do not match: %d worth %d recorded, %d worth %d known to the debtor", p.what, debtor.ID, creditor.ID, p.recorded.Count, p.recorded.Sum, p.told.Count, p.told.Sum)
+				}
+			}
+		}
+	}
+}
+
 func (m *MoneyIntegrity) Check() {
 	if m.Balances+m.Escrow != m.Minted+m.External {
 		m.Problem = fmt.Sprintf("conservation violated: balances %d + escrow %d != minted %d + external %d", m.Balances, m.Escrow, m.Minted, m.External)
 	}
+	m.checkPeers() // names the colonies, so it goes last
 }
 
 // Finish sets OK from the individual results.

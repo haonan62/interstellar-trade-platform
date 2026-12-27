@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Alert, Box, Button, Checkbox, FormControlLabel, MenuItem, Radio, RadioGroup, Switch, TextField } from '@mui/material'
+import { Alert, Box, Button, Checkbox, FormControlLabel, MenuItem, Radio, RadioGroup, Switch, Table, TableBody, TableCell, TableHead, TableRow, TextField, Typography } from '@mui/material'
 import ContentCopyOutlined from '@mui/icons-material/ContentCopyOutlined'
 import { api } from '../../api/endpoints'
 import { useAction, useColonies } from '../../api/queries'
@@ -7,7 +7,8 @@ import FormDialog from '../../components/FormDialog'
 import { useNotify } from '../../components/Notifications'
 import { fontMono } from '../../app/theme'
 import { cardOf, parseCard, peerName } from '../../lib/card'
-import { formatAmount } from '../../lib/format'
+import { STATEMENT, parseLimit, peerCredit, statementRows } from '../../lib/credit'
+import { formatAmount, formatDateTime } from '../../lib/format'
 
 export function CreateColonyDialog({ open, onClose }) {
   const notify = useNotify()
@@ -44,14 +45,19 @@ export function TrustPeerDialog({ colony, onClose }) {
   const [choice, setChoice] = useState('')
   const [text, setText] = useState('')
   const [compared, setCompared] = useState(false)
+  const [limitText, setLimitText] = useState('')
   const byCard = choice === OTHER
   const { card, error: cardError } = parseCard(text)
   const known = colony.trusted_colonies ?? {}
   const replaces = byCard ? !!card && !!known[card.id] && known[card.id] !== card.public_key : !!known[choice]
-  const body = { ...(byCard ? { card } : { peer_colony_id: choice }), ...(replaces && { replace_key: true }) }
+  const newLink = !known[byCard ? card?.id : choice]
+  const limit = parseLimit(limitText)
+  const body = { ...(byCard ? { card } : { peer_colony_id: choice }), ...(replaces && { replace_key: true }), ...(newLink && { credit_limit: limit }) }
   const trust = useAction(() => api.trustPeer(colony.id, body), {
-    onSuccess: () => {
-      notify.success(replaces ? 'New key saved. Export a relay bundle to tell the peer.' : 'Trust link saved.')
+    onSuccess: (view) => {
+      const waits = newLink && view?.credit_limits?.[byCard ? card.id : choice] !== limit
+      if (replaces) notify.success('New key saved. Export a relay bundle to tell the peer.')
+      else notify.success(waits ? 'Trust link saved. A second administrator must approve the credit limit.' : 'Trust link saved.')
       onClose()
     },
   })
@@ -65,7 +71,7 @@ export function TrustPeerDialog({ colony, onClose }) {
       onSubmit={() => trust.mutate()}
       pending={trust.isPending}
       error={trust.error}
-      disabled={byCard ? !card || !compared : !choice}
+      disabled={(byCard ? !card || !compared : !choice) || (newLink && limit === null)}
       maxWidth="sm"
     >
       <TextField select label="Peer colony" value={choice} onChange={(e) => setChoice(e.target.value)}>
@@ -77,6 +83,7 @@ export function TrustPeerDialog({ colony, onClose }) {
         ))}
         <MenuItem value={OTHER}>A colony on another server…</MenuItem>
       </TextField>
+      {newLink && <LimitField value={limitText} onChange={setLimitText} />}
       {byCard && (
         <TextField
           label="Colony card"
@@ -109,6 +116,18 @@ export function TrustPeerDialog({ colony, onClose }) {
     </FormDialog>
   )
 }
+
+const LimitField = ({ value, onChange, ...props }) => (
+  <TextField
+    label="Credit limit"
+    value={value}
+    onChange={(e) => onChange(e.target.value)}
+    error={value.trim() !== '' && parseLimit(value) === null}
+    helperText="The most the peer may owe this colony, after offsetting mutual debts. 0 means no credit."
+    slotProps={{ htmlInput: { inputMode: 'numeric' } }}
+    {...props}
+  />
+)
 
 const Fingerprint = ({ value }) => (
   <Box sx={{ fontFamily: fontMono, fontSize: '0.875rem', my: 0.5, overflowWrap: 'anywhere' }}>{value}</Box>
@@ -277,6 +296,56 @@ export function ConfirmPeerKeyDialog({ colony, card, onClose }) {
   )
 }
 
+export function CreditLimitDialog({ colony, onClose }) {
+  const notify = useNotify()
+  const colonies = useColonies()
+  const peers = peerCredit(colony).filter((p) => p.trusted)
+  const [peerId, setPeerId] = useState(peers.length === 1 ? peers[0].id : '')
+  const peer = peers.find((p) => p.id === peerId)
+  const [text, setText] = useState('')
+  const limit = parseLimit(text)
+  const raises = !!peer && peer.limit !== null && limit !== null && limit > peer.limit
+  const save = useAction(() => api.setCreditLimit(colony.id, peerId, limit), {
+    onSuccess: (res) => {
+      notify.success(res.status === 202 ? 'Higher limit proposed; a second administrator must approve.' : 'Credit limit saved.')
+      onClose()
+    },
+  })
+  return (
+    <FormDialog
+      open
+      onClose={onClose}
+      title={`Credit limits · ${colony.name}`}
+      description="When a peer buys here, this colony credits the seller and the peer owes the amount. Once the limit is reached, further payments are refunded."
+      submitLabel="Save limit"
+      onSubmit={() => save.mutate()}
+      pending={save.isPending}
+      error={save.error}
+      disabled={!peer || limit === null || limit === peer.limit}
+      maxWidth="sm"
+    >
+      <TextField select label="Peer colony" value={peerId} onChange={(e) => setPeerId(e.target.value)}>
+        {peers.map((p) => (
+          <MenuItem key={p.id} value={p.id}>
+            {peerName(colony, p.id, colonies.data)}
+          </MenuItem>
+        ))}
+      </TextField>
+      {peer && (
+        <Alert severity={peer.limit === null ? 'warning' : 'info'}>
+          {peer.position < 0 ? `This colony owes the peer ${formatAmount(-peer.position)}.` : `The peer owes ${formatAmount(peer.position)}.`}{' '}
+          {peer.limit === null ? 'No limit is set, so the peer can buy without bound.' : `The limit is ${formatAmount(peer.limit)}.`}
+        </Alert>
+      )}
+      <LimitField value={text} onChange={setText} label="New credit limit" />
+      {peer && limit !== null && limit < peer.position && (
+        <Alert severity="info">The peer owes more than this already. Existing trades stay; new payments are refunded.</Alert>
+      )}
+      {raises && colony.require_dual_control && <Alert severity="info">Dual control is on: a higher limit will be proposed, not applied.</Alert>}
+    </FormDialog>
+  )
+}
+
 export function PolicyDialog({ colony, onClose }) {
   const notify = useNotify()
   const [mintCap, setMintCap] = useState(String(colony.mint_cap ?? ''))
@@ -323,9 +392,122 @@ export function PolicyDialog({ colony, onClose }) {
       />
       <FormControlLabel
         control={<Switch checked={dual} onChange={(e) => setDual(e.target.checked)} />}
-        label="Require dual control for mints, refunds and policy changes"
+        label="Require dual control for mints, refunds, higher credit limits and policy changes"
       />
       {colony.require_dual_control && <Alert severity="info">Dual control is on: this change will be proposed, not applied.</Alert>}
+    </FormDialog>
+  )
+}
+
+function Statement({ statement }) {
+  if (!statement) return <Typography variant="body2" color="text.secondary">The peer has not sent a statement yet.</Typography>
+  const cell = (t) => `${formatAmount(t.sum)} (${t.count})`
+  return (
+    <Box>
+      <Alert severity={{ agrees: 'success', differs: 'error' }[statement.result] ?? 'info'}>{STATEMENT[statement.result]?.text}</Alert>
+      <Table size="small" sx={{ mt: 1 }}>
+        <TableHead>
+          <TableRow>
+            <TableCell>Total (number)</TableCell>
+            <TableCell align="right">Our records</TableCell>
+            <TableCell align="right">Their statement</TableCell>
+          </TableRow>
+        </TableHead>
+        <TableBody>
+          {statementRows(statement).map((r) => (
+            <TableRow key={r.label}>
+              <TableCell>{r.label}</TableCell>
+              <TableCell align="right">{cell(r.ours)}</TableCell>
+              <TableCell align="right" sx={r.same ? undefined : { fontWeight: 700 }}>
+                {cell(r.theirs)}
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+      <Typography variant="caption" color="text.secondary">
+        Stated {formatDateTime(statement.stated_at)}.{' '}
+        {statement.credit_limit != null && `The peer lets this colony owe up to ${formatAmount(statement.credit_limit)}.`}
+      </Typography>
+    </Box>
+  )
+}
+
+export function PaymentsDialog({ colony, onClose }) {
+  const notify = useNotify()
+  const colonies = useColonies()
+  const peers = peerCredit(colony)
+  const [peerId, setPeerId] = useState(peers.length === 1 ? peers[0].id : '')
+  const peer = peers.find((p) => p.id === peerId)
+  const [amountText, setAmountText] = useState('')
+  const [kind, setKind] = useState('paid')
+  const [reference, setReference] = useState('')
+  const amount = parseLimit(amountText)
+  const owed = peer?.position ?? 0
+  const record = useAction(() => api.recordPayment(colony.id, { peer_colony_id: peerId, amount, kind, reference: reference.trim() }), {
+    onSuccess: (res) => {
+      notify.success(res.status === 202 ? 'Payment proposed; a second administrator must approve.' : 'Payment recorded. Export a relay bundle to tell the peer.')
+      onClose()
+    },
+  })
+  const state = useAction(() => api.sendStatement(colony.id, peerId), {
+    onSuccess: () => notify.success('Statement ready. Export a relay bundle to send it.'),
+  })
+  return (
+    <FormDialog
+      open
+      onClose={onClose}
+      title={`Payments and statements · ${colony.name}`}
+      description="Debts are paid outside this platform. The colony that is owed records the payment, and its peer is told."
+      submitLabel="Record payment"
+      onSubmit={() => record.mutate()}
+      pending={record.isPending}
+      error={record.error ?? state.error}
+      disabled={!peer || !amount || amount > owed || !reference.trim()}
+      maxWidth="sm"
+    >
+      <TextField select label="Peer colony" value={peerId} onChange={(e) => setPeerId(e.target.value)}>
+        {peers.map((p) => (
+          <MenuItem key={p.id} value={p.id}>
+            {peerName(colony, p.id, colonies.data)}
+          </MenuItem>
+        ))}
+      </TextField>
+      {peer && (
+        <>
+          <Statement statement={colony.statements?.[peer.id]} />
+          <Button variant="outlined" onClick={() => state.mutate()} disabled={state.isPending} sx={{ alignSelf: 'flex-start' }}>
+            Send our statement
+          </Button>
+          {owed <= 0 ? (
+            <Alert severity="info">
+              {owed < 0 ? `This colony owes the peer ${formatAmount(-owed)}. The peer records what you pay.` : 'Nobody owes anything.'}
+            </Alert>
+          ) : (
+            <>
+              <TextField
+                label="Amount paid"
+                value={amountText}
+                onChange={(e) => setAmountText(e.target.value)}
+                error={amount !== null && amount > owed}
+                helperText={`The peer owes ${formatAmount(owed)}.`}
+              />
+              <TextField select label="Kind" value={kind} onChange={(e) => setKind(e.target.value)}>
+                <MenuItem value="paid">Paid outside the platform</MenuItem>
+                <MenuItem value="forgiven">Forgiven</MenuItem>
+              </TextField>
+              <TextField
+                label="Reference"
+                value={reference}
+                onChange={(e) => setReference(e.target.value)}
+                slotProps={{ htmlInput: { maxLength: 200 } }}
+                helperText="For example the shipment. The peer sees this."
+              />
+              {colony.require_dual_control && <Alert severity="info">Dual control is on: the payment will be proposed, not recorded.</Alert>}
+            </>
+          )}
+        </>
+      )}
     </FormDialog>
   )
 }

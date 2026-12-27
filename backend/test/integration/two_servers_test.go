@@ -24,13 +24,15 @@ func newTwoServers(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	earthCard, marsCard := f.card(t, f.earth), m.card(t, m.mars)
-	if _, err := f.svc.TrustPeer(f.admin, f.earth, service.TrustPeerRequest{Card: &marsCard}); err != nil {
+	if _, err := f.svc.TrustPeer(f.admin, f.earth, service.TrustPeerRequest{Card: &marsCard, CreditLimit: plenty()}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.svc.TrustPeer(m.admin, m.mars, service.TrustPeerRequest{Card: &earthCard}); err != nil {
+	if _, err := m.svc.TrustPeer(m.admin, m.mars, service.TrustPeerRequest{Card: &earthCard, CreditLimit: plenty()}); err != nil {
 		t.Fatal(err)
 	}
 	f.marsServer = m
+	f.dropStatements(t)
+	m.dropStatements(t)
 	return f
 }
 

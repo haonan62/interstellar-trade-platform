@@ -87,12 +87,31 @@ func (s *Service) TrustPeer(token, colonyID string, req TrustPeerRequest) (domai
 		if old := colony.TrustedColonies[peerID]; old != "" && old != card.PublicKey && !req.ReplaceKey {
 			return domain.ColonyView{}, domain.Conflict("this peer is already trusted with a different key; if it has replaced its key, say so with replace_key")
 		}
+		newLink := colony.TrustedColonies[peerID] == ""
+		if newLink && req.CreditLimit == nil {
+			return domain.ColonyView{}, domain.BadRequest("credit_limit is required: how much may this peer owe the colony?")
+		}
 		old, _ := peerKey(colony, peerID)
 		colony.TrustedColonies[peerID] = card.PublicKey
 		colony.PeerNames[peerID] = card.Name
 		delete(colony.RevokedColonies, peerID)
 		if err := appendLedger(colony, "peer_trusted", actor.ID, map[string]any{"peer_colony_id": peerID, "peer_name": card.Name, "fingerprint": domain.Fingerprint(peerID, card.PublicKey)}); err != nil {
 			return domain.ColonyView{}, domain.InternalErr(err.Error())
+		}
+		if req.CreditLimit != nil {
+			if err := canLimitCredit(colony, peerID); err != nil {
+				return domain.ColonyView{}, err
+			}
+			// Dual control also covers the first limit: until it is approved, the
+			// peer has no credit. Revoking and trusting again is no way around it.
+			if _, limited := colony.CreditLimits[peerID]; newLink && !limited && colony.RequireDualControl {
+				if err := applyCreditLimit(colony, peerID, 0, actor.ID, ""); err != nil {
+					return domain.ColonyView{}, err
+				}
+			}
+			if _, err := changeCreditLimit(state, colony, actor, peerID, *req.CreditLimit); err != nil {
+				return domain.ColonyView{}, err
+			}
 		}
 		if old != card.PublicKey {
 			delete(colony.PeerKeys, peerID)

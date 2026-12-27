@@ -28,7 +28,7 @@ export const api = {
   colonies: () => json('/api/v1/colonies'),
   createColony: (body) => post('/api/v1/colonies', body),
   // body: { peer_colony_id } for a colony on this server, or { card }; replace_key
-  // if the peer is trusted already and has a new key
+  // if the peer is trusted already and has a new key; credit_limit is required for a new link
   trustPeer: (colonyId, body) => post(`/api/v1/colonies/${id(colonyId)}/trust`, body),
   // body: { peer_colony_id, key_stolen? }
   revokeTrust: (colonyId, body) => post(`/api/v1/colonies/${id(colonyId)}/trust/revoke`, body),
@@ -37,6 +37,12 @@ export const api = {
   replaceColonyKey: (colonyId, compromised) => post(`/api/v1/colonies/${id(colonyId)}/key/replace`, { compromised }),
   retireOldKey: (colonyId) => post(`/api/v1/colonies/${id(colonyId)}/key/retire-old`),
   // 200 = applied, 202 = proposed (dual control)
+  // Answers 200 if applied, 202 if a second administrator must approve.
+  setCreditLimit: (colonyId, peerColonyId, creditLimit) =>
+    request(`/api/v1/colonies/${id(colonyId)}/credit-limit`, { method: 'POST', body: { peer_colony_id: peerColonyId, credit_limit: creditLimit } }),
+  // The creditor records what a peer paid. body: { peer_colony_id, amount, kind, reference }; 200 or 202 as above
+  recordPayment: (colonyId, body) => request(`/api/v1/colonies/${id(colonyId)}/payments`, { method: 'POST', body }),
+  sendStatement: (colonyId, peerColonyId) => post(`/api/v1/colonies/${id(colonyId)}/statement`, { peer_colony_id: peerColonyId }),
   setPolicy: (colonyId, body) => request(`/api/v1/colonies/${id(colonyId)}/policy`, { method: 'POST', body }),
 
   // users

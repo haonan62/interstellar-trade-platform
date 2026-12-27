@@ -32,7 +32,7 @@ func envelopeTradeID(env *domain.Envelope) string {
 
 // importEnvelope applies one verified envelope to target's own records.
 // applied=false means the trade had already passed this step and nothing was
-// changed, and messages about keys have no trade. A holdError also means that nothing was changed.
+// changed. Messages about keys, payments and statements have no trade. A holdError also means that nothing was changed.
 func importEnvelope(state *domain.AppState, sourceID string, target *domain.Colony, env *domain.Envelope) (trade *domain.Trade, applied bool, err error) {
 	switch env.Type {
 	case "offer":
@@ -54,6 +54,12 @@ func importEnvelope(state *domain.AppState, sourceID string, target *domain.Colo
 		return nil, applied, err
 	case "key_confirmed":
 		applied, err = importKeyConfirmed(target, sourceID, env)
+		return nil, applied, err
+	case "payment_recorded":
+		applied, err = importPayment(target, sourceID, env)
+		return nil, applied, err
+	case "statement":
+		applied, err = importStatement(target, sourceID, env)
 		return nil, applied, err
 	default:
 		return nil, false, domain.BadRequest("unsupported envelope type")
@@ -177,6 +183,7 @@ func importSettlement(state *domain.AppState, sourceID string, target *domain.Co
 	// The payment leaves this colony's escrow and becomes a debt to the seller's
 	// colony, which recorded the matching claim when it credited the seller.
 	target.NetObligations[sourceID] = newObligations
+	target.Dealings(sourceID).Obligations++
 	trade.SettledAt = p.SettledAt
 	trade.CompletedAt = domain.NowUTC()
 	trade.SettlementEnvelopeID = env.ID
@@ -314,6 +321,8 @@ func importAcceptance(state *domain.AppState, sourceID string, target *domain.Co
 			refund = "acceptance arrived after the settle-by date"
 		case target.TrustedColonies[sourceID] == "": // take on no new claims against this peer
 			refund = "trust was revoked before the acceptance arrived"
+		case !target.AllowsCredit(sourceID, trade.Price):
+			refund = "credit limit reached"
 		}
 	case domain.StatusWithdrawn, domain.StatusRejected:
 		refund = "offer was " + trade.Status + " before the acceptance arrived"
@@ -346,6 +355,7 @@ func importAcceptance(state *domain.AppState, sourceID string, target *domain.Co
 	}
 	sellerAcc.Balance = newBalance
 	target.NetClaims[sourceID] = newClaims
+	target.Dealings(sourceID).Claims++
 	trade.BuyerUserID = p.BuyerUserID
 	if p.BuyerName != "" {
 		trade.BuyerName = p.BuyerName

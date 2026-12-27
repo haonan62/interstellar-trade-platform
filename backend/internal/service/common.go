@@ -48,6 +48,8 @@ type TrustPeerRequest struct {
 	// ReplaceKey: the peer is trusted already and this is its new key. The old one
 	// is refused from now on, unless the card asks for a confirmation.
 	ReplaceKey bool `json:"replace_key,omitempty"`
+	// CreditLimit is what the peer may owe this colony; required for a new link.
+	CreditLimit *int64 `json:"credit_limit,omitempty"`
 }
 type RevokeTrustRequest struct {
 	PeerColonyID string `json:"peer_colony_id"`

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"maps"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"interstellar-trade-platform/backend/internal/domain"
@@ -79,7 +80,7 @@ func newFixtureWith(t *testing.T, store *storage.Store, path string) *fixture {
 	}
 	f.earth, f.mars = earth.ID, mars.ID
 	for _, p := range [][2]string{{f.earth, f.mars}, {f.mars, f.earth}} {
-		if _, err := svc.TrustPeer(f.admin, p[0], service.TrustPeerRequest{PeerColonyID: p[1]}); err != nil {
+		if _, err := svc.TrustPeer(f.admin, p[0], service.TrustPeerRequest{PeerColonyID: p[1], CreditLimit: plenty()}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -92,6 +93,7 @@ func newFixtureWith(t *testing.T, store *storage.Store, path string) *fixture {
 		t.Fatal(err)
 	}
 	f.seller, f.buyer = s.ID, b.ID
+	f.dropStatements(t)
 	if _, err := svc.Mint(f.admin, service.MintRequest{ColonyID: f.mars, UserID: f.buyer, Amount: 1000}); err != nil {
 		t.Fatal(err)
 	}
@@ -271,3 +273,54 @@ func deepCopy[T any](t *testing.T, v T) T {
 	}
 	return out
 }
+
+// plenty is a credit limit that no test reaches by accident.
+// exchangeStatements requires that both colonies have the same records.
+func (f *fixture) exchangeStatements(t *testing.T) {
+	t.Helper()
+	routes := [][2]string{{f.earth, f.mars}, {f.mars, f.earth}}
+	for _, r := range routes { // whatever is on its way first
+		f.deliver(t, r[0], r[1])
+	}
+	for _, r := range routes {
+		f.sendStatement(t, r[0], r[1])
+	}
+	for _, r := range routes {
+		f.deliver(t, r[0], r[1])
+	}
+	for _, r := range routes {
+		f.wantStatement(t, r[1], r[0], domain.StatementAgrees)
+	}
+}
+
+func (f *fixture) sendStatement(t *testing.T, from, to string) {
+	t.Helper()
+	srv := f.at(from)
+	if _, err := srv.svc.SendStatement(srv.admin, from, service.StatementRequest{PeerColonyID: to}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// wantStatement checks what colony makes of the peer's latest statement.
+func (f *fixture) wantStatement(t *testing.T, colony, peer, result string) {
+	t.Helper()
+	if s := f.at(colony).view(t, colony).Statements[peer]; s.Result != result {
+		t.Fatalf("statement %q, want %q: %s", s.Result, result, domain.MustJSON(s))
+	}
+}
+
+// dropStatements removes those that trusting a peer has queued. Most tests count
+// messages, and do not need them.
+func (f *fixture) dropStatements(t *testing.T) {
+	t.Helper()
+	if _, err := storage.StoreUpdate(f.svc.Store(), func(s *domain.AppState) (struct{}, error) {
+		for _, c := range s.Colonies {
+			c.Outbox = slices.DeleteFunc(c.Outbox, func(e *domain.Envelope) bool { return e.Type == "statement" })
+		}
+		return struct{}{}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func plenty() *int64 { v := int64(domain.MaxAmount); return &v }

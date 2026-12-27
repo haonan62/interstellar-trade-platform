@@ -13,7 +13,8 @@ import (
 //
 // Always dual-control: force_refund (it creates money the seller colony may also
 // have credited, so a second human must confirm out-of-band that the seller did
-// not credit). Optional per colony: mint, and policy changes while enabled.
+// not credit). Optional per colony: mint, higher credit limits, payments
+// by peers, and policy changes while enabled.
 
 // guardAdminAccess stops a colony admin from handing themself a second admin
 // identity (creating, promoting, reactivating or resetting a colony_admin) in a
@@ -73,7 +74,7 @@ func (s *Service) SetPolicy(token, colonyID string, req PolicyRequest) (PolicyOu
 	})
 }
 
-// PolicyOutcome is the result of a policy change: applied or proposed.
+// PolicyOutcome is the result of a change that dual control may hold back: applied or proposed.
 type PolicyOutcome struct {
 	Colony  *domain.ColonyView    `json:"colony,omitempty"`
 	Pending *domain.PendingAction `json:"pending,omitempty"`
@@ -213,6 +214,14 @@ func (s *Service) DecideApproval(token, actionID string, approve bool) (domain.P
 				trade.ForceRefundedAt = domain.NowUTC()
 			case "policy":
 				if err := applyPolicy(colony, PolicyRequest{MintCap: pa.MintCap, RequireDualControl: pa.RequireDual}, pa.ProposedBy, actor.ID); err != nil {
+					return domain.PendingAction{}, err
+				}
+			case "credit_limit":
+				if err := approveCreditLimit(colony, pa, actor.ID); err != nil {
+					return domain.PendingAction{}, err
+				}
+			case "payment":
+				if err := applyPayment(colony, PaymentRequest{PeerColonyID: pa.PeerColonyID, Amount: pa.Amount, Kind: pa.PaymentKind, Reference: pa.Reference}, pa.ProposedBy, actor.ID); err != nil {
 					return domain.PendingAction{}, err
 				}
 			default:

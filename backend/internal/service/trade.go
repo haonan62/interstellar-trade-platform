@@ -172,6 +172,11 @@ func offer[T any](s *Service, run inColonyFunc[T], token string, req CreateOffer
 		if err := requireTrust(colony, trade.BuyerColonyID); err != nil {
 			return zero, err
 		}
+		// Only the acceptance decides, see importAcceptance. This saves a round trip
+		// that would end in a refund as things are now.
+		if !colony.AllowsCredit(trade.BuyerColonyID, trade.Price) {
+			return zero, domain.Conflict(trade.BuyerColonyName + " has reached its credit limit in this colony, or would with this offer")
+		}
 		if state.Trade(colony.ID, id) != nil {
 			return zero, domain.Conflict("this offer was submitted already")
 		}

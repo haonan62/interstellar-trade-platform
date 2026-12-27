@@ -140,6 +140,13 @@ func (p *pgStore) load(ctx context.Context, tx *sql.Tx, sc Scope, write bool) (*
 			}
 			trades.add(ids...)
 		}
+		if sc.Escrow {
+			ids, err := p.strings(ctx, tx, `SELECT id FROM trade_records WHERE colony_id = $1 AND buyer_colony_id = $1 AND status = $2`, sc.Colony, domain.StatusAccepted)
+			if err != nil {
+				return nil, nil, err
+			}
+			trades.add(ids...)
+		}
 		if len(actions) > 0 {
 			rows, err := tx.QueryContext(ctx, `SELECT colony_id, trade_id, user_id, COALESCE(doc->>'proposed_by', '') FROM pending_actions WHERE id = ANY($1) AND ($2 = '' OR colony_id = $2)`, actions.list(), sc.Colony)
 			if err != nil {

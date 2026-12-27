@@ -141,14 +141,14 @@ func TestStolenKeyIsUselessAfterReplacement(t *testing.T) {
 	}
 
 	card := f.card(t, f.earth)
-	_, err = mars.svc.TrustPeer(mars.admin, f.mars, service.TrustPeerRequest{Card: &card})
+	_, err = mars.svc.TrustPeer(mars.admin, f.mars, service.TrustPeerRequest{Card: &card, CreditLimit: plenty()})
 	wantStatus(t, err, http.StatusConflict, "changed key without saying so")
 	if _, err := mars.svc.RevokeTrust(mars.admin, f.mars, service.RevokeTrustRequest{PeerColonyID: f.earth, KeyStolen: true}); err != nil {
 		t.Fatal(err)
 	}
 	_, err = f.importInto(f.mars, refund)
 	wantStatus(t, err, http.StatusForbidden, "forgery after dropping the stolen key")
-	if _, err := mars.svc.TrustPeer(mars.admin, f.mars, service.TrustPeerRequest{Card: &card}); err != nil {
+	if _, err := mars.svc.TrustPeer(mars.admin, f.mars, service.TrustPeerRequest{Card: &card, CreditLimit: plenty()}); err != nil {
 		t.Fatal(err)
 	}
 	_, err = f.importInto(f.mars, refund)
@@ -166,7 +166,7 @@ func TestReplacingAPeersKeyByCard(t *testing.T) {
 	card := f.card(t, f.earth)
 	before := f.export(t, f.earth, f.mars)
 	mars := f.marsServer
-	if _, err := mars.svc.TrustPeer(mars.admin, f.mars, service.TrustPeerRequest{Card: &card, ReplaceKey: true}); err != nil {
+	if _, err := mars.svc.TrustPeer(mars.admin, f.mars, service.TrustPeerRequest{Card: &card, ReplaceKey: true, CreditLimit: plenty()}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.importInto(f.mars, before); err != nil {
@@ -187,10 +187,10 @@ func TestBothColoniesReplaceTheirKeysTogether(t *testing.T) {
 	f.replaceKey(t, f.mars, false)
 	mars := f.marsServer
 	ec, mc := f.card(t, f.earth), mars.card(t, f.mars)
-	if _, err := f.svc.TrustPeer(f.admin, f.earth, service.TrustPeerRequest{Card: &mc, ReplaceKey: true}); err != nil {
+	if _, err := f.svc.TrustPeer(f.admin, f.earth, service.TrustPeerRequest{Card: &mc, ReplaceKey: true, CreditLimit: plenty()}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mars.svc.TrustPeer(mars.admin, f.mars, service.TrustPeerRequest{Card: &ec, ReplaceKey: true}); err != nil {
+	if _, err := mars.svc.TrustPeer(mars.admin, f.mars, service.TrustPeerRequest{Card: &ec, ReplaceKey: true, CreditLimit: plenty()}); err != nil {
 		t.Fatal(err)
 	}
 	for range 3 {
@@ -211,7 +211,7 @@ func TestFirstTrustDuringAReplacement(t *testing.T) {
 	venus := newServer(t, "Venus", "vera")
 	id := venus.mars
 	vc := venus.card(t, id)
-	if _, err := f.svc.TrustPeer(f.admin, f.earth, service.TrustPeerRequest{Card: &vc}); err != nil {
+	if _, err := f.svc.TrustPeer(f.admin, f.earth, service.TrustPeerRequest{Card: &vc, CreditLimit: plenty()}); err != nil {
 		t.Fatal(err)
 	}
 	f.replaceKey(t, f.earth, false)
@@ -219,7 +219,7 @@ func TestFirstTrustDuringAReplacement(t *testing.T) {
 	if !ec.ConfirmKey {
 		t.Fatal("the card does not ask for a confirmation")
 	}
-	if _, err := venus.svc.TrustPeer(venus.admin, id, service.TrustPeerRequest{Card: &ec}); err != nil {
+	if _, err := venus.svc.TrustPeer(venus.admin, id, service.TrustPeerRequest{Card: &ec, CreditLimit: plenty()}); err != nil {
 		t.Fatal(err)
 	}
 	b, err := venus.svc.ExportBundle(venus.admin, service.ExportBundleRequest{ColonyID: id, ToColonyID: f.earth})
@@ -368,7 +368,7 @@ func TestOldColonyKeyIsEncryptedToo(t *testing.T) {
 func (f *fixture) trustCard(t *testing.T, colony, peer string) {
 	t.Helper()
 	srv, card := f.at(colony), f.at(peer).card(t, peer)
-	if _, err := srv.svc.TrustPeer(srv.admin, colony, service.TrustPeerRequest{Card: &card, ReplaceKey: true}); err != nil {
+	if _, err := srv.svc.TrustPeer(srv.admin, colony, service.TrustPeerRequest{Card: &card, ReplaceKey: true, CreditLimit: plenty()}); err != nil {
 		t.Fatal(err)
 	}
 }

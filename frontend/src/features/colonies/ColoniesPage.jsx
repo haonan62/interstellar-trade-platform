@@ -8,6 +8,8 @@ import BadgeOutlined from '@mui/icons-material/BadgeOutlined'
 import LinkOffOutlined from '@mui/icons-material/LinkOffOutlined'
 import TuneOutlined from '@mui/icons-material/TuneOutlined'
 import KeyOutlined from '@mui/icons-material/KeyOutlined'
+import AccountBalanceOutlined from '@mui/icons-material/AccountBalanceOutlined'
+import ReceiptLongOutlined from '@mui/icons-material/ReceiptLongOutlined'
 import { useColonies } from '../../api/queries'
 import { useSession } from '../../auth/SessionProvider'
 import { canManageColony, isSuperAdmin } from '../../auth/permissions'
@@ -18,7 +20,8 @@ import { SoftChip } from '../../components/Chips'
 import { QueryError } from '../../components/QueryState'
 import { formatAmount, formatDateTime } from '../../lib/format'
 import { peerName } from '../../lib/card'
-import { ColonyCardDialog, ConfirmPeerKeyDialog, CreateColonyDialog, PolicyDialog, ReplaceKeyDialog, RevokeTrustDialog, TrustPeerDialog } from './ColonyDialogs'
+import { STATEMENT, maxLoss, peerCredit } from '../../lib/credit'
+import { ColonyCardDialog, ConfirmPeerKeyDialog, CreateColonyDialog, CreditLimitDialog, PaymentsDialog, PolicyDialog, ReplaceKeyDialog, RevokeTrustDialog, TrustPeerDialog } from './ColonyDialogs'
 
 function MintUsage({ colony }) {
   const cap = colony.mint_cap || 0
@@ -33,6 +36,38 @@ function MintUsage({ colony }) {
         <LinearProgress variant="determinate" value={pct} color={pct > 90 ? 'warning' : 'primary'} sx={{ height: 4, borderRadius: 2 }} />
       </Box>
     </Tooltip>
+  )
+}
+
+// What each peer owes, against its limit.
+function PeerCredit({ colony, colonies }) {
+  const peers = peerCredit(colony)
+  if (!peers.length)
+    return (
+      <Typography variant="body2" color="text.secondary">
+        None
+      </Typography>
+    )
+  const bound = maxLoss(colony)
+  return (
+    <Stack spacing={0.5} sx={{ py: 1, width: '100%' }}>
+      {peers.map((p) => (
+        <Stack key={p.id} direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+          <SoftChip label={peerName(colony, p.id, colonies)} tone={p.trusted ? 'primary' : 'default'} />
+          <Typography variant="caption" color="text.secondary">
+            {p.position < 0 ? `we owe ${formatAmount(-p.position)}` : `owes ${formatAmount(p.position)}`}
+            {p.trusted && p.limit !== null && ` · limit ${formatAmount(p.limit)}`}
+            {!p.trusted && ' · not trusted'}
+          </Typography>
+          {p.trusted && p.limit === null && <SoftChip label="No limit" tone="warning" />}
+          {p.trusted && p.limit !== null && p.position >= p.limit && <SoftChip label={p.limit === 0 ? 'No credit' : 'Limit reached'} tone="warning" />}
+          {colony.statements?.[p.id]?.result === 'differs' && <SoftChip label={STATEMENT.differs.label} tone={STATEMENT.differs.tone} />}
+        </Stack>
+      ))}
+      <Typography variant="caption" color="text.secondary">
+        {bound === null ? 'Possible loss is not bounded' : `Possible loss: up to ${formatAmount(bound)}`}
+      </Typography>
+    </Stack>
   )
 }
 
@@ -51,10 +86,13 @@ export default function ColoniesPage() {
   const [showingCard, setShowingCard] = useState(null)
   const [revoking, setRevoking] = useState(null)
   const [editingPolicy, setEditingPolicy] = useState(null)
+  const [editingCredit, setEditingCredit] = useState(null)
+  const [settlingId, setSettlingId] = useState(null) // the open dialog shows new statements
   const [replacingKey, setReplacingKey] = useState(null)
   const [confirmingKey, setConfirmingKey] = useState(null) // { colony, card }
 
   const managed = (colonies.data ?? []).filter((c) => canManageColony(user, c.id))
+  const settling = managed.find((c) => c.id === settlingId)
   const announced = managed.flatMap((colony) => (colony.announced_keys ?? []).map((card) => ({ colony, card })))
 
   const columns = [
@@ -72,25 +110,11 @@ export default function ColoniesPage() {
     },
     {
       field: 'trusted_colonies',
-      headerName: 'Trusted peers',
-      flex: 1.3,
-      minWidth: 200,
+      headerName: 'Peers and credit',
+      flex: 1.8,
+      minWidth: 230,
       sortable: false,
-      renderCell: ({ row, value }) => {
-        if (row.card_only) return <Private />
-        const peers = Object.keys(value ?? {})
-        return peers.length ? (
-          <Stack direction="row" spacing={0.5} sx={{ flexWrap: 'wrap', rowGap: 0.5, py: 1 }}>
-            {peers.map((p) => (
-              <SoftChip key={p} label={peerName(row, p, colonies.data)} tone="primary" />
-            ))}
-          </Stack>
-        ) : (
-          <Typography variant="body2" color="text.secondary">
-            None
-          </Typography>
-        )
-      },
+      renderCell: ({ row }) => (row.card_only ? <Private /> : <PeerCredit colony={row} colonies={colonies.data} />),
     },
     { field: 'minted_total', headerName: 'Mint usage', width: 180, renderCell: ({ row }) => (row.card_only ? <Private /> : <MintUsage colony={row} />) },
     {
@@ -110,6 +134,12 @@ export default function ColoniesPage() {
           <GridActionsCellItem key="c" icon={<BadgeOutlined />} label="Show colony card" onClick={() => setShowingCard(row)} showInMenu />,
           canManageColony(user, row.id) && (
             <GridActionsCellItem key="t" icon={<HandshakeOutlined />} label="Trust a peer colony" onClick={() => setTrusting(row)} showInMenu />
+          ),
+          canManageColony(user, row.id) && Object.keys(row.trusted_colonies ?? {}).some((p) => p !== row.id) && (
+            <GridActionsCellItem key="l" icon={<AccountBalanceOutlined />} label="Credit limits" onClick={() => setEditingCredit(row)} showInMenu />
+          ),
+          canManageColony(user, row.id) && peerCredit(row).length > 0 && (
+            <GridActionsCellItem key="b" icon={<ReceiptLongOutlined />} label="Payments and statements" onClick={() => setSettlingId(row.id)} showInMenu />
           ),
           canManageColony(user, row.id) && Object.keys(row.trusted_colonies ?? {}).some((p) => p !== row.id) && (
             <GridActionsCellItem key="r" icon={<LinkOffOutlined />} label="Revoke trust" onClick={() => setRevoking(row)} showInMenu />
@@ -179,6 +209,8 @@ export default function ColoniesPage() {
       {revoking && <RevokeTrustDialog colony={revoking} onClose={() => setRevoking(null)} />}
       {replacingKey && <ReplaceKeyDialog colony={replacingKey} onClose={() => setReplacingKey(null)} />}
       {confirmingKey && <ConfirmPeerKeyDialog {...confirmingKey} onClose={() => setConfirmingKey(null)} />}
+      {editingCredit && <CreditLimitDialog colony={editingCredit} onClose={() => setEditingCredit(null)} />}
+      {settling && <PaymentsDialog colony={settling} onClose={() => setSettlingId(null)} />}
       {editingPolicy && <PolicyDialog colony={editingPolicy} onClose={() => setEditingPolicy(null)} />}
     </>
   )

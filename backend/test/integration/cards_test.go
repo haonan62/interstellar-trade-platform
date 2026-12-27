@@ -33,7 +33,7 @@ func remoteCard(key byte) domain.ColonyCard {
 func TestTrustByCard(t *testing.T) {
 	f := newFixture(t)
 	trust := func(c domain.ColonyCard) (domain.ColonyView, error) {
-		return f.svc.TrustPeer(f.admin, f.earth, service.TrustPeerRequest{Card: &c})
+		return f.svc.TrustPeer(f.admin, f.earth, service.TrustPeerRequest{Card: &c, CreditLimit: plenty()})
 	}
 	good := remoteCard('a')
 	v, err := trust(good) // a colony this server knows nothing about
@@ -71,6 +71,6 @@ func TestTrustByCard(t *testing.T) {
 	if _, err := trust(f.card(t, f.mars)); err != nil {
 		t.Fatalf("genuine card of a hosted colony: %v", err)
 	}
-	_, err = f.svc.TrustPeer(f.admin, f.earth, service.TrustPeerRequest{PeerColonyID: "col_unknown"})
+	_, err = f.svc.TrustPeer(f.admin, f.earth, service.TrustPeerRequest{PeerColonyID: "col_unknown", CreditLimit: plenty()})
 	wantStatus(t, err, http.StatusNotFound, "unknown id without a card")
 }
