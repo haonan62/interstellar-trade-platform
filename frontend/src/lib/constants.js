@@ -41,6 +41,8 @@ export const APPROVAL_TYPE = {
   mint: 'Mint funds',
   force_refund: 'Force refund',
   policy: 'Policy change',
+  credit_limit: 'Credit limit',
+  payment: 'Payment by a peer',
 }
 
 export const APPROVAL_STATUS = {

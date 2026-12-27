@@ -10,7 +10,7 @@ import BlockOutlined from '@mui/icons-material/BlockOutlined'
 import UndoOutlined from '@mui/icons-material/UndoOutlined'
 import GavelOutlined from '@mui/icons-material/GavelOutlined'
 import { api } from '../../api/endpoints'
-import { useAction, useTrades, useUsers } from '../../api/queries'
+import { useAction, useTrade, useTrades, useUsers } from '../../api/queries'
 import { useSession } from '../../auth/SessionProvider'
 import { canTrade, isSuperAdmin } from '../../auth/permissions'
 import PageHeader from '../../components/PageHeader'
@@ -74,6 +74,11 @@ const ACTIONS = {
   },
 }
 
+// The seller colony refunds what exceeds its limit; that takes a round trip.
+const creditWarning = (w, t) =>
+  w &&
+  `This payment will probably be refunded. ${t.seller_colony_name} lets your colony owe up to ${formatAmount(w.limit)}, and ${formatAmount(w.owed)} is owed or on its way already.`
+
 export default function TradesPage() {
   const { user } = useSession()
   const notify = useNotify()
@@ -85,6 +90,8 @@ export default function TradesPage() {
   const [search, setSearch] = useState('')
   const [selectedId, setSelectedId] = useState(null)
   const [pendingAction, setPendingAction] = useState(null) // { kind, trade }
+
+  const accepting = useTrade(pendingAction?.kind === 'accept' ? pendingAction.trade : null)
 
   const creating = params.get('new') === '1'
   const setCreating = (on) => setParams(on ? { new: '1' } : {}, { replace: true })
@@ -236,6 +243,7 @@ export default function TradesPage() {
       {creating && <CreateOfferDialog open onClose={() => setCreating(false)} />}
       {action && (
         <ConfirmDialog
+          warning={pendingAction.kind === 'accept' && creditWarning(accepting.data?.credit_warning, pendingAction.trade)}
           open
           onClose={() => setPendingAction(null)}
           title={action.title}

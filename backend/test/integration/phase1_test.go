@@ -88,7 +88,7 @@ func TestPropertyLedgerConservationOnTwoServers(t *testing.T) { propertyWalk(t, 
 
 func propertyWalk(t *testing.T, setup func(*testing.T) *fixture) {
 	seeds := []int64{1, 2, 3, 4, 5, 6, 7, 8}
-	if testing.Short() || usingPG() { // PG round-trips make 8x250 steps slow
+	if testing.Short() || usingPG() { // PG round-trips make 8x400 steps slow
 		seeds = seeds[:2]
 	}
 	// Guard against a vacuous walk: across all seeds every money outcome must
@@ -99,7 +99,7 @@ func propertyWalk(t *testing.T, setup func(*testing.T) *fixture) {
 		if testing.Short() || usingPG() {
 			return
 		}
-		for _, st := range []string{"offered/received", "offered/accepted", "expired/accepted", "withdrawn/accepted", "withdrawn/withdrawn", "expired/expired", "credited/accepted", "credited/settled", "refund_decided/accepted", "refund_decided/refunded", "force refund, then settled", "force refund, then refunded", "key confirmed"} {
+		for _, st := range []string{"offered/received", "offered/accepted", "expired/accepted", "withdrawn/accepted", "withdrawn/withdrawn", "expired/expired", "credited/accepted", "credited/settled", "refund_decided/accepted", "refund_decided/refunded", "force refund, then settled", "force refund, then refunded", "key confirmed", "credit limit reached", "payment made", "statement agrees", "statement incomplete"} {
 			if covered[st] == 0 {
 				t.Errorf("property walk never reached %q; strengthen the walk", st)
 			}
@@ -117,9 +117,24 @@ func propertyWalk(t *testing.T, setup func(*testing.T) *fixture) {
 			var inflight []domain.Bundle // exported, not yet (fully) delivered
 			routes := [][2]string{{f.earth, f.mars}, {f.mars, f.earth}}
 
+			claimed := int64(0)
 			check := func(step int, what string) {
 				total, mintedTotal := int64(0), int64(0)
 				f.read(t, func(s *domain.AppState) {
+					// Whatever was credited in this step fitted the limit.
+					e := s.Colonies[f.earth]
+					if limit, ok := e.CreditLimits[f.mars]; ok && e.NetClaims[f.mars] > claimed && e.Position(f.mars) > limit {
+						t.Fatalf("seed %d step %d (%s): position %d above the limit %d", seed, step, what, e.Position(f.mars), limit)
+					}
+					claimed = e.NetClaims[f.mars]
+					received, made := e.Dealings(f.mars).Received, s.Colonies[f.mars].Dealings(f.earth).Made
+					if made.Count > received.Count || made.Sum > received.Sum {
+						t.Fatalf("seed %d step %d (%s): %v paid, but only %v received", seed, step, what, made, received)
+					}
+					if made.Count > 0 {
+						covered["payment made"]++
+					}
+					covered["statement "+e.CompareStatement(f.mars)]++
 					for _, c := range s.Colonies {
 						mintedTotal += c.MintedTotal
 						for _, a := range c.Accounts {
@@ -147,6 +162,9 @@ func propertyWalk(t *testing.T, setup func(*testing.T) *fixture) {
 					for _, tr := range s.Trades {
 						if _, ok := domain.TradeTransitions[tr.Side()][tr.Status]; !ok {
 							t.Fatalf("seed %d step %d (%s): unknown status %q", seed, step, what, tr.Status)
+						}
+						if tr.Reason == "credit limit reached" {
+							covered[tr.Reason]++
 						}
 						if tr.Side() == domain.SideSeller {
 							if s.Trade(f.mars, tr.ID) == nil {
@@ -186,9 +204,9 @@ func propertyWalk(t *testing.T, setup func(*testing.T) *fixture) {
 				})
 				return ids
 			}
-			for step := 0; step < 250; step++ {
+			for step := 0; step < 400; step++ {
 				var what string
-				switch rng.Intn(12) {
+				switch rng.Intn(15) {
 				case 0:
 					what = "offer"
 					ttl := []int64{0, 60, 3600}[rng.Intn(3)]
@@ -255,8 +273,41 @@ func propertyWalk(t *testing.T, setup func(*testing.T) *fixture) {
 					if rng.Intn(4) == 0 {
 						_, _ = srv.svc.RevokeTrust(srv.admin, r[0], service.RevokeTrustRequest{PeerColonyID: r[1]})
 					} else {
-						_, _ = srv.svc.TrustPeer(srv.admin, r[0], service.TrustPeerRequest{Card: &card, ReplaceKey: true})
+						_, _ = srv.svc.TrustPeer(srv.admin, r[0], service.TrustPeerRequest{Card: &card, ReplaceKey: true, CreditLimit: plenty()})
 					}
+				case 12:
+					what = "credit limit"
+					limit := *plenty()
+					// Tight limits matter while payments are on their way: offers
+					// are not even made when the limit is full.
+					if rng.Intn(4) != 0 && len(accepted()) > 0 {
+						limit = max(0, f.view(t, f.earth).Positions[f.mars]+int64(rng.Intn(300)-50))
+					}
+					if _, err := f.svc.SetCreditLimit(f.admin, f.earth, service.CreditLimitRequest{PeerColonyID: f.mars, CreditLimit: &limit}); err == nil {
+						covered["limit changed"]++
+					}
+				case 13:
+					what = "payment"
+					owed := f.view(t, f.earth).Positions[f.mars]
+					if owed <= 0 && rng.Intn(3) == 0 && len(accepted()) > 0 { // else hardly anything is ever owed
+						// Fails while the colonies do not know each other's keys.
+						if b, err := mars.svc.ExportBundle(mars.admin, service.ExportBundleRequest{ColonyID: f.mars, ToColonyID: f.earth}); err == nil {
+							_, _ = f.importInto(f.earth, b.Bundle)
+						}
+						owed = f.view(t, f.earth).Positions[f.mars]
+					}
+					amount := owed + 1 // refused
+					if owed > 0 && rng.Intn(8) != 0 {
+						amount = 1 + rng.Int63n(owed)
+					}
+					_, err := f.svc.RecordPayment(f.admin, f.earth, service.PaymentRequest{PeerColonyID: f.mars, Amount: amount, Kind: domain.PaymentPaid, Reference: "shipment"})
+					if (err == nil) != (amount <= owed) {
+						t.Fatalf("seed %d step %d: payment of %d against %d: %v", seed, step, amount, owed, err)
+					}
+				case 14:
+					what = "statement"
+					r := routes[rng.Intn(2)]
+					_, _ = f.at(r[0]).svc.SendStatement(f.at(r[0]).admin, r[0], service.StatementRequest{PeerColonyID: r[1]})
 				case 11:
 					what = "keys"
 					r := routes[rng.Intn(2)]
@@ -291,7 +342,7 @@ func propertyWalk(t *testing.T, setup func(*testing.T) *fixture) {
 			// alone must confirm every message and resolve every payment.
 			for _, r := range routes {
 				srv, card := f.at(r[0]), f.at(r[1]).card(t, r[1])
-				if _, err := srv.svc.TrustPeer(srv.admin, r[0], service.TrustPeerRequest{Card: &card, ReplaceKey: true}); err != nil {
+				if _, err := srv.svc.TrustPeer(srv.admin, r[0], service.TrustPeerRequest{Card: &card, ReplaceKey: true, CreditLimit: plenty()}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -303,6 +354,7 @@ func propertyWalk(t *testing.T, setup func(*testing.T) *fixture) {
 			}
 			f.wantNothingOpen(t)
 			f.checkPairs(t)
+			f.exchangeStatements(t)
 			for _, srv := range []*fixture{f, mars} {
 				if r := srv.integrity(t); !r.OK {
 					t.Fatalf("seed %d: integrity check failed: %v", seed, r.Err())

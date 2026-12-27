@@ -145,7 +145,7 @@ func (s *Service) ListTrades(token string) ([]domain.TradeView, error) {
 // GetTrade returns one record of a trade. colonyID is only needed by a
 // super_admin when both colonies are on this server.
 func (s *Service) GetTrade(token, tradeID, colonyID string) (domain.TradeView, error) {
-	return storage.StoreReadScoped(s.store, storage.Scope{Tokens: []string{token}, Trades: []string{tradeID}}, func(state *domain.AppState) (domain.TradeView, error) {
+	view, err := storage.StoreReadScoped(s.store, storage.Scope{Tokens: []string{token}, Trades: []string{tradeID}}, func(state *domain.AppState) (domain.TradeView, error) {
 		actor, err := actorFromToken(state, token)
 		if err != nil {
 			return domain.TradeView{}, err
@@ -158,6 +158,17 @@ func (s *Service) GetTrade(token, tradeID, colonyID string) (domain.TradeView, e
 		view.SignedOffer, view.SignedAcceptance = trade.SignedOffer, trade.SignedAcceptance
 		return view, nil
 	})
+	if err != nil || view.Status != domain.StatusReceived {
+		return view, err
+	}
+	view.CreditWarning, err = readColony(s, token, view.ColonyID, storage.Scope{Trades: []string{tradeID}, Escrow: true}, func(state *domain.AppState, _ *domain.User, colony *domain.Colony) (*domain.CreditWarning, error) {
+		trade := state.Trade(colony.ID, tradeID)
+		if trade == nil {
+			return nil, domain.NotFound("trade not found")
+		}
+		return creditWarning(state, colony, trade), nil
+	})
+	return view, err
 }
 
 func (s *Service) ListLedger(token, colonyID string, limit int) ([]*domain.LedgerEntry, error) {
@@ -258,7 +269,7 @@ func toUserView(user *domain.User) domain.UserView {
 // its card, which is public. Its books, policy and peers are its own business.
 func strangerView(c *domain.Colony) domain.ColonyView {
 	card := cardOf(c)
-	return domain.ColonyView{ID: card.ID, Name: card.Name, PublicKey: card.PublicKey, Fingerprint: card.Fingerprint, ConfirmKey: card.ConfirmKey, CardOnly: true, TrustedColonies: map[string]string{}, PeerNames: map[string]string{}, NetObligations: map[string]int64{}, NetClaims: map[string]int64{}}
+	return domain.ColonyView{ID: card.ID, Name: card.Name, PublicKey: card.PublicKey, Fingerprint: card.Fingerprint, ConfirmKey: card.ConfirmKey, CardOnly: true, TrustedColonies: map[string]string{}, PeerNames: map[string]string{}, NetObligations: map[string]int64{}, NetClaims: map[string]int64{}, Positions: map[string]int64{}, CreditLimits: map[string]int64{}}
 }
 func toColonyView(colony *domain.Colony) domain.ColonyView {
 	if colony == nil {
@@ -277,7 +288,23 @@ func toColonyView(colony *domain.Colony) domain.ColonyView {
 	for k, v := range colony.NetObligations {
 		obligations[k] = v
 	}
-	view := domain.ColonyView{ID: colony.ID, Name: colony.Name, PublicKey: colony.PublicKey, CreatedAt: colony.CreatedAt, Fingerprint: domain.Fingerprint(colony.ID, colony.PublicKey), TrustedColonies: trusted, PeerNames: names, NetObligations: obligations, NetClaims: claims, MintCap: domain.EffectiveMintCap(colony), MintedTotal: colony.MintedTotal, RequireDualControl: colony.RequireDualControl}
+	positions, limits := map[string]int64{}, map[string]int64{}
+	for _, m := range []map[string]int64{colony.NetClaims, colony.NetObligations} {
+		for k := range m {
+			positions[k] = colony.Position(k)
+		}
+	}
+	statements := map[string]domain.StatementView{}
+	for k, d := range colony.PeerDealings {
+		positions[k] = colony.Position(k)
+		if d.Statement != nil {
+			statements[k] = domain.StatementView{PeerStatement: *d.Statement, Ours: colony.Statement(k), Result: colony.CompareStatement(k)}
+		}
+	}
+	for k, v := range colony.CreditLimits {
+		limits[k] = v
+	}
+	view := domain.ColonyView{ID: colony.ID, Name: colony.Name, PublicKey: colony.PublicKey, CreatedAt: colony.CreatedAt, Fingerprint: domain.Fingerprint(colony.ID, colony.PublicKey), TrustedColonies: trusted, PeerNames: names, NetObligations: obligations, NetClaims: claims, Positions: positions, CreditLimits: limits, Statements: statements, MintCap: domain.EffectiveMintCap(colony), MintedTotal: colony.MintedTotal, RequireDualControl: colony.RequireDualControl}
 	if p := colony.PreviousKey; p != nil {
 		view.ConfirmKey, view.OldKeyPeers = true, slices.Sorted(maps.Keys(p.Peers))
 	}

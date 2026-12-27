@@ -267,7 +267,7 @@ func TestBadAddresses(t *testing.T) {
 	// A colony elsewhere may have the same name as one we already trust.
 	twin := remoteCard('a')
 	twin.Name = "MARS"
-	if _, err := f.svc.TrustPeer(f.admin, f.earth, service.TrustPeerRequest{Card: &twin}); err != nil {
+	if _, err := f.svc.TrustPeer(f.admin, f.earth, service.TrustPeerRequest{Card: &twin, CreditLimit: plenty()}); err != nil {
 		t.Fatal(err)
 	}
 	_, err := f.offerTo("buyer@Mars")
@@ -332,7 +332,7 @@ func TestUpgradeSplitsSharedTrades(t *testing.T) {
 	}
 	st.Trades, st.Meta.BooksVersion = old, 1
 	for _, c := range st.Colonies {
-		c.PeerNames = nil
+		c.PeerNames, c.PeerDealings = nil, nil
 	}
 	for _, id := range []string{"env_cancelled-delivered", "env_expired-delivered"} {
 		st.Colonies[f.mars].ProcessedEnvelopes[id] = true
@@ -365,6 +365,11 @@ func TestUpgradeSplitsSharedTrades(t *testing.T) {
 	}
 	if up.Colonies[f.earth].PeerNames[f.mars] != "Mars" {
 		t.Errorf("peer names %v", up.Colonies[f.earth].PeerNames)
+	}
+
+	// Two sales were credited, one of them settled.
+	if e, m := up.Colonies[f.earth].Dealings(f.mars), up.Colonies[f.mars].Dealings(f.earth); e.Claims != 2 || e.Obligations != 0 || m.Obligations != 1 || m.Claims != 0 {
+		t.Errorf("counted %+v and %+v", e, m)
 	}
 
 	st.Trades["trd_new"].Status = "unheard_of"
@@ -412,6 +417,9 @@ func TestUpgradeSplitsSharedTrades(t *testing.T) {
 	if _, err := f.svc.Store().DB().ExecContext(context.Background(), read("004_trade_records.sql")); err != nil {
 		t.Fatal(err)
 	}
+	if err := f.exec(t, read("005_count_dealings.sql")); err != nil {
+		t.Fatal(err)
+	}
 	got, err := storage.StoreRead(f.svc.Store(), func(s *domain.AppState) (*domain.AppState, error) { return domain.CloneJSON(s) })
 	if err != nil {
 		t.Fatal(err)
@@ -422,6 +430,9 @@ func TestUpgradeSplitsSharedTrades(t *testing.T) {
 	for id, c := range up.Colonies {
 		if !reflect.DeepEqual(got.Colonies[id].PeerNames, c.PeerNames) {
 			t.Errorf("%s peer names: SQL %v, Go %v", c.Name, got.Colonies[id].PeerNames, c.PeerNames)
+		}
+		if !reflect.DeepEqual(got.Colonies[id].PeerDealings, c.PeerDealings) {
+			t.Errorf("%s dealings: SQL %s, Go %s", c.Name, domain.MustJSON(got.Colonies[id].PeerDealings), domain.MustJSON(c.PeerDealings))
 		}
 	}
 }
@@ -443,6 +454,7 @@ func TestStateFileIsUpgradedOnlyOnce(t *testing.T) {
 	if got := f.status(t, tr.ID); got != "credited/settled" {
 		t.Fatalf("status %s", got)
 	}
+	f.exchangeStatements(t)
 }
 
 // A file from before local books skips a version: both corrections must apply.
@@ -461,6 +473,9 @@ func TestUpgradeFromTheOldestStateFile(t *testing.T) {
 	st.Trades = map[string]*domain.Trade{tr.ID: &shared}
 	st.Colonies[f.mars].NetObligations[f.earth] = 40 // written by the seller colony back then
 	st.Meta.BooksVersion = 0
+	for _, c := range st.Colonies {
+		c.PeerDealings = nil
+	}
 	if err := domain.SaveJSONAtomic(f.statePath, st); err != nil {
 		t.Fatal(err)
 	}

@@ -72,6 +72,9 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/trades/{id}/cancel", a.handleCancelTrade)
 	mux.HandleFunc("POST /api/v1/trades/{id}/force-refund", a.handleForceRefund)
 	mux.HandleFunc("POST /api/v1/colonies/{id}/policy", a.handleSetPolicy)
+	mux.HandleFunc("POST /api/v1/colonies/{id}/credit-limit", a.handleSetCreditLimit)
+	mux.HandleFunc("POST /api/v1/colonies/{id}/payments", a.handleRecordPayment)
+	mux.HandleFunc("POST /api/v1/colonies/{id}/statement", a.handleSendStatement)
 	mux.HandleFunc("GET /api/v1/approvals", a.handleListApprovals)
 	mux.HandleFunc("POST /api/v1/approvals/{id}/approve", a.handleApprove)
 	mux.HandleFunc("POST /api/v1/approvals/{id}/reject", a.handleReject)
@@ -390,6 +393,43 @@ func (a *API) handleSetPolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v, err := a.service.SetPolicy(a.token(r), r.PathValue("id"), req)
+	a.writeOutcome(w, v, err)
+}
+func (a *API) handleSetCreditLimit(w http.ResponseWriter, r *http.Request) {
+	var req service.CreditLimitRequest
+	if err := decodeJSON(r, &req); err != nil {
+		a.writeError(w, domain.BadRequest(err.Error()))
+		return
+	}
+	v, err := a.service.SetCreditLimit(a.token(r), r.PathValue("id"), req)
+	a.writeOutcome(w, v, err)
+}
+
+func (a *API) handleRecordPayment(w http.ResponseWriter, r *http.Request) {
+	var req service.PaymentRequest
+	if err := decodeJSON(r, &req); err != nil {
+		a.writeError(w, domain.BadRequest(err.Error()))
+		return
+	}
+	v, err := a.service.RecordPayment(a.token(r), r.PathValue("id"), req)
+	a.writeOutcome(w, v, err)
+}
+func (a *API) handleSendStatement(w http.ResponseWriter, r *http.Request) {
+	var req service.StatementRequest
+	if err := decodeJSON(r, &req); err != nil {
+		a.writeError(w, domain.BadRequest(err.Error()))
+		return
+	}
+	v, err := a.service.SendStatement(a.token(r), r.PathValue("id"), req)
+	if err != nil {
+		a.writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, v)
+}
+
+// writeOutcome answers 200 if a change was applied and 202 if it was proposed.
+func (a *API) writeOutcome(w http.ResponseWriter, v service.PolicyOutcome, err error) {
 	if err != nil {
 		a.writeError(w, err)
 		return

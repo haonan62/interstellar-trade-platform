@@ -38,7 +38,8 @@ type Meta struct {
 // CurrentBooksVersion 1: an obligation is recorded by the buyer colony when it
 // imports the settlement, not by the seller colony when it credits.
 // 2: each colony has its own trade record instead of sharing one.
-const CurrentBooksVersion = 2
+// 3: the trades behind claims and obligations are counted.
+const CurrentBooksVersion = 3
 
 type Colony struct {
 	ID              string            `json:"id"`
@@ -75,6 +76,9 @@ type Colony struct {
 	// colony writes only its own.
 	NetObligations map[string]int64 `json:"net_obligations"`
 	NetClaims      map[string]int64 `json:"net_claims"`
+	// CreditLimits is the highest Position allowed per peer, see AllowsCredit.
+	CreditLimits map[string]int64         `json:"credit_limits,omitempty"`
+	PeerDealings map[string]*PeerDealings `json:"peer_dealings,omitempty"`
 	// Supply policy. MintCap==0 means DefaultMintCap.
 	MintedTotal        int64 `json:"minted_total,omitempty"`
 	MintCap            int64 `json:"mint_cap,omitempty"`
@@ -384,13 +388,20 @@ type RefundPayload struct {
 // PendingAction is a dual-control proposal: a different admin must approve it.
 type PendingAction struct {
 	ID          string `json:"id"`
-	Type        string `json:"type"` // mint | force_refund | policy
+	Type        string `json:"type"` // mint | force_refund | policy | credit_limit | payment
 	ColonyID    string `json:"colony_id"`
 	UserID      string `json:"user_id,omitempty"`
 	TradeID     string `json:"trade_id,omitempty"`
 	Amount      int64  `json:"amount,omitempty"`
 	MintCap     *int64 `json:"mint_cap,omitempty"`
 	RequireDual *bool  `json:"require_dual_control,omitempty"`
+	// A higher credit limit for a peer. PreviousLimit is what the proposer saw.
+	PeerColonyID  string `json:"peer_colony_id,omitempty"`
+	CreditLimit   *int64 `json:"credit_limit,omitempty"`
+	PreviousLimit *int64 `json:"previous_limit,omitempty"`
+	// A payment by a peer, see Amount and PeerColonyID.
+	PaymentKind string `json:"payment_kind,omitempty"`
+	Reference   string `json:"reference,omitempty"`
 	ProposedBy  string `json:"proposed_by"`
 	ProposedAt  string `json:"proposed_at"`
 	ExpiresAt   string `json:"expires_at"`
@@ -441,21 +452,34 @@ type UserView struct {
 	SignsOnDevice bool `json:"signs_on_device,omitempty"`
 }
 
+// StatementView is a peer's latest statement, compared with this colony's records.
+type StatementView struct {
+	PeerStatement
+	Ours   StatementPayload `json:"ours"`
+	Result string           `json:"result"`
+}
+
 type ColonyView struct {
 	// CardOnly: the caller belongs to another colony and sees only the card.
-	CardOnly           bool              `json:"card_only,omitempty"`
-	ID                 string            `json:"id"`
-	Name               string            `json:"name"`
-	PublicKey          string            `json:"public_key"`
-	CreatedAt          string            `json:"created_at"`
-	Fingerprint        string            `json:"fingerprint"`
-	TrustedColonies    map[string]string `json:"trusted_colonies"`
-	PeerNames          map[string]string `json:"peer_names"`
-	NetObligations     map[string]int64  `json:"net_obligations"`
-	NetClaims          map[string]int64  `json:"net_claims"`
-	MintCap            int64             `json:"mint_cap"`
-	MintedTotal        int64             `json:"minted_total"`
-	RequireDualControl bool              `json:"require_dual_control"`
+	CardOnly        bool              `json:"card_only,omitempty"`
+	ID              string            `json:"id"`
+	Name            string            `json:"name"`
+	PublicKey       string            `json:"public_key"`
+	CreatedAt       string            `json:"created_at"`
+	Fingerprint     string            `json:"fingerprint"`
+	TrustedColonies map[string]string `json:"trusted_colonies"`
+	PeerNames       map[string]string `json:"peer_names"`
+	NetObligations  map[string]int64  `json:"net_obligations"`
+	NetClaims       map[string]int64  `json:"net_claims"`
+	// Positions is what each peer owes after offsetting debts and payments. A trusted
+	// peer missing in CreditLimits has no limit yet.
+	Positions    map[string]int64 `json:"positions"`
+	CreditLimits map[string]int64 `json:"credit_limits"`
+	// Statements are the latest ones from peers.
+	Statements         map[string]StatementView `json:"statements,omitempty"`
+	MintCap            int64                    `json:"mint_cap"`
+	MintedTotal        int64                    `json:"minted_total"`
+	RequireDualControl bool                     `json:"require_dual_control"`
 	// ConfirmKey belongs to the card, see ColonyCard.
 	ConfirmKey bool `json:"confirm_key,omitempty"`
 	// OldKeyPeers have not confirmed this colony's new key.
@@ -501,8 +525,17 @@ type TradeView struct {
 	ForceRefundedAt      string `json:"force_refunded_at,omitempty"`
 	Reason               string `json:"reason,omitempty"`
 	// What the users signed; only when a single trade is requested.
-	SignedOffer      *SignedText `json:"signed_offer,omitempty"`
-	SignedAcceptance *SignedText `json:"signed_acceptance,omitempty"`
+	SignedOffer      *SignedText    `json:"signed_offer,omitempty"`
+	SignedAcceptance *SignedText    `json:"signed_acceptance,omitempty"`
+	CreditWarning    *CreditWarning `json:"credit_warning,omitempty"`
+}
+
+// CreditWarning: with this trade, the buyer's colony would owe the seller's more
+// than the limit it last stated. Owed includes payments in escrow, not the trade.
+type CreditWarning struct {
+	Limit    int64  `json:"limit"`
+	Owed     int64  `json:"owed"`
+	StatedAt string `json:"stated_at"`
 }
 
 type AuthResponse struct {

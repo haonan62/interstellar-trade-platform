@@ -120,9 +120,10 @@ func TestOnlyThePeerCanConfirm(t *testing.T) {
 	}
 	// Venus signs a receipt of its own, for a message that went to Mars.
 	card := f.card(t, venus.ID)
-	if _, err := f.svc.TrustPeer(f.admin, f.earth, service.TrustPeerRequest{Card: &card}); err != nil {
+	if _, err := f.svc.TrustPeer(f.admin, f.earth, service.TrustPeerRequest{Card: &card, CreditLimit: plenty()}); err != nil {
 		t.Fatal(err)
 	}
+	f.dropStatements(t)
 	r := &domain.Receipt{FromColonyID: venus.ID, ToColonyID: f.earth, EnvelopeIDs: []string{offerID}, IssuedAt: domain.NowUTC()}
 	if _, err := storage.StoreRead(f.svc.Store(), func(s *domain.AppState) (struct{}, error) {
 		r.ColonySignature, err = s.Colonies[venus.ID].SignFor(f.earth, r.Signable())
@@ -201,7 +202,7 @@ func TestRefusedOfferIsSentAgainWhenTrustReturns(t *testing.T) {
 		t.Fatalf("left: %s", got)
 	}
 	card := f.card(t, f.earth)
-	if _, err := f.svc.TrustPeer(f.admin, f.mars, service.TrustPeerRequest{Card: &card}); err != nil {
+	if _, err := f.svc.TrustPeer(f.admin, f.mars, service.TrustPeerRequest{Card: &card, CreditLimit: plenty()}); err != nil {
 		t.Fatal(err)
 	}
 	f.deliver(t, f.earth, f.mars)

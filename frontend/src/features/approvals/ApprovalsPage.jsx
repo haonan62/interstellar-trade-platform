@@ -12,6 +12,7 @@ import { QueryError } from '../../components/QueryState'
 import { useNotify } from '../../components/Notifications'
 import { APPROVAL_TYPE } from '../../lib/constants'
 import { formatAmount, formatDateTime, formatRelative } from '../../lib/format'
+import { peerName } from '../../lib/card'
 
 function describe(a, dir) {
   switch (a.type) {
@@ -25,6 +26,10 @@ function describe(a, dir) {
       if (a.require_dual_control != null) parts.push(`dual control → ${a.require_dual_control ? 'on' : 'off'}`)
       return parts.join(', ') || 'Policy change'
     }
+    case 'credit_limit':
+      return `Raise the credit limit for ${peerName(dir.colonyById[a.colony_id], a.peer_colony_id, dir.colonies)} from ${formatAmount(a.previous_limit)} to ${formatAmount(a.credit_limit)}`
+    case 'payment':
+      return `Record that ${peerName(dir.colonyById[a.colony_id], a.peer_colony_id, dir.colonies)} ${a.payment_kind === 'forgiven' ? 'is forgiven' : 'paid'} ${formatAmount(a.amount)}: ${a.reference}`
     default:
       return a.type
   }
@@ -101,7 +106,7 @@ export default function ApprovalsPage() {
     <>
       <PageHeader
         title="Approvals"
-        description="Dual control: mints, force refunds and policy changes in protected colonies need a second administrator."
+        description="Dual control: mints, force refunds, higher credit limits and policy changes in protected colonies need a second administrator."
       />
       <QueryError error={approvals.error} onRetry={approvals.refetch} />
       <Card>

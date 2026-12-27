@@ -7,7 +7,7 @@ import (
 )
 
 // upgradeState applies one-time corrections to a state file. PostgreSQL does the
-// same with migrations 003 and 004.
+// same with migrations 003 to 005.
 func upgradeState(s *domain.AppState) error {
 	if s.Meta.BooksVersion < 1 {
 		// Remove obligations that the seller colony recorded for settlements the
@@ -29,6 +29,9 @@ func upgradeState(s *domain.AppState) error {
 				}
 			}
 		}
+	}
+	if s.Meta.BooksVersion < 3 {
+		domain.CountDealings(s)
 	}
 	s.Meta.BooksVersion = max(s.Meta.BooksVersion, domain.CurrentBooksVersion)
 	return nil

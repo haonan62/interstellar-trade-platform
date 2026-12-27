@@ -188,6 +188,9 @@ Integrity     GET  /integrity
 Overview      GET  /dashboard  /colonies  /accounts  /trades  /trades/{id}  /ledger?colony_id=&limit=&before_seq=
 Colonies      POST /colonies   /colonies/{id}/trust   /colonies/{id}/trust/revoke   /colonies/{id}/policy
               POST /colonies/{id}/key/replace | /key/retire-old   /colonies/{id}/trust/confirm-key
+              POST /colonies/{id}/credit-limit       (a new trust link needs credit_limit too)
+              POST /colonies/{id}/payments           (the creditor records what a peer paid)
+              POST /colonies/{id}/statement          (tell a peer what this colony has recorded)
               GET  /colonies/{id}/delivery           (messages not confirmed yet)
               GET  /colonies/{id}/held               POST /colonies/{id}/held/{envelope}/retry | /discard
 Users         GET  /users      POST /users
@@ -205,6 +208,7 @@ Relay         POST /relay/export   /relay/import
 - [docs/phase1-design.md](docs/phase1-design.md): trade rules, expiry/refund, ledger conservation
 - [docs/colony-separation-design.md](docs/colony-separation-design.md): how colonies stay independent: trade records, messages, decisions
 - [docs/signing-keys-design.md](docs/signing-keys-design.md): what signatures prove, signed texts, signing on the user's device
+- [docs/economy-design.md](docs/economy-design.md): credit limits, payments and statements between colonies, and the plan for assets
 - [docs/phase3-design.md](docs/phase3-design.md): PostgreSQL, HA, backups and restore drill
 - [docs/phase4-design.md](docs/phase4-design.md): security hardening
 - [docs/phase5-design.md](docs/phase5-design.md): deployment and observability

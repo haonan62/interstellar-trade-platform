@@ -39,6 +39,7 @@ type Scope struct {
 	Users        []string
 	Usernames    []string // users by normalized username
 	Trades       []string // every record of these trades; their users and owning colonies are added
+	Escrow       bool     // with Colony: its trades whose payment is in escrow
 	Actions      []string // pending actions; their colony/trade/user/proposer are added
 	Colonies     []string // locked (FOR UPDATE) when writing
 	Outbox       bool     // unconfirmed messages of the loaded colonies (writes always load them)

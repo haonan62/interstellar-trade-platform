@@ -137,7 +137,7 @@ func TestRevokeTrustRules(t *testing.T) {
 	wantStatus(t, err, http.StatusConflict, "twice")
 	_, err = f.svc.CreateOffer(f.admin, service.CreateOfferRequest{SellerUserID: f.seller, BuyerUserID: f.buyer, Asset: "ore", Price: 1})
 	wantStatus(t, err, http.StatusConflict, "offer after revocation")
-	if _, err := f.svc.TrustPeer(f.admin, f.earth, service.TrustPeerRequest{PeerColonyID: f.mars}); err != nil {
+	if _, err := f.svc.TrustPeer(f.admin, f.earth, service.TrustPeerRequest{PeerColonyID: f.mars, CreditLimit: plenty()}); err != nil {
 		t.Fatal(err)
 	}
 	f.offer(t, 1)
@@ -195,7 +195,7 @@ func TestRevocationSkipsOffersWithoutBlockingTheBundle(t *testing.T) {
 		t.Fatal("wrong trade states after a partly refused bundle")
 	}
 	// Once trust returns, the same bundle delivers the offer.
-	if _, err := f.svc.TrustPeer(f.admin, f.mars, service.TrustPeerRequest{PeerColonyID: f.earth}); err != nil {
+	if _, err := f.svc.TrustPeer(f.admin, f.mars, service.TrustPeerRequest{PeerColonyID: f.earth, CreditLimit: plenty()}); err != nil {
 		t.Fatal(err)
 	}
 	if res, err = f.importInto(f.mars, b); err != nil || res.ImportedCount != 1 {
