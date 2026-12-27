@@ -10,7 +10,7 @@ Verification scope: unit/integration tests with `-race` on the file store and on
 | Phase 0 | Regression tests for the known issues, CI (build, vet, race, lint), go.mod/Dockerfile match | DONE |
 | Phase 1 | Atomic updates, trade state machine, expiry/cancel/refund, checked arithmetic, mint caps, dual control | DONE (see `phase1-design.md`) |
 | Phase 1 | Asset ownership / delivery leg | Documented non-goal (see phase 1 doc) |
-| Phase 2 | Independent colony nodes, client-side user signing, KMS/HSM, key rotation/revocation, canonical serialisation + domain separation, hash-linked signed sequence numbers, signed checkpoints, bundle-ID validation | **NOT DONE**. All colonies still live in one process and one database; the server still signs for users; private keys are plaintext. "Inter-colony" trade is simulated. No trust-model ADR was written because the design was not implemented |
+| Phase 2 | Independent colony nodes, client-side user signing, KMS/HSM, key rotation/revocation, canonical serialisation + domain separation, hash-linked signed sequence numbers, signed checkpoints, bundle-ID validation | **PARTLY DONE**. Each colony can run on its own server and trade by bundles only ([colony-separation-design.md](colony-separation-design.md)); signing keys can be encrypted at rest. The server still signs for users and keys cannot be replaced: [signing-keys-design.md](signing-keys-design.md) |
 | Phase 3 | PostgreSQL with transactional ledger, idempotency by constraint, outbox table, per-colony locking, stateless replicas, sessions in DB, argon2id, pagination, timeouts, body limits, graceful shutdown, `state.json` migration | DONE |
 | Phase 3 | Encrypted backup + restore drill | DONE for logical dumps (see `phase3-design.md`) |
 | Phase 3 | PITR/WAL archiving, off-host copy automation, replica, failover drill, measured RTO/RPO | **NOT DONE** (targets only) |
@@ -29,7 +29,7 @@ Verification scope: unit/integration tests with `-race` on the file store and on
 
 ## Remaining risks, highest first
 
-1. **Plaintext private keys and MFA secrets in the database/state file**, and the server signs on behalf of users and colonies: a database or server compromise lets an attacker forge any trade. Signatures give no non-repudiation. (Phase 2 / KMS.)
+1. **The server signs on behalf of users and colonies**: a server compromise lets an attacker forge any trade, and signatures give no non-repudiation. Without `KEY_ENCRYPTION_KEY`, a copy of the data is enough for that. MFA secrets are always in plain text. Plan: [signing-keys-design.md](signing-keys-design.md).
 2. **Single trust domain**: one process, one database, one operator. The code treats colonies as strangers, and each can run on its own server, but colonies hosted together still share a database and an operator. Plan and progress: [colony-separation-design.md](colony-separation-design.md).
 3. **Recovery is untested at scale**: logical backups only, RPO = backup interval, no PITR, no off-host copy automation, no measured RTO.
 4. **No alerting**: metrics and audit logs exist, but nothing watches them.

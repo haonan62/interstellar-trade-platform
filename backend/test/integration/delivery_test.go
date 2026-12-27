@@ -125,7 +125,7 @@ func TestOnlyThePeerCanConfirm(t *testing.T) {
 	}
 	r := &domain.Receipt{FromColonyID: venus.ID, ToColonyID: f.earth, EnvelopeIDs: []string{offerID}, IssuedAt: domain.NowUTC()}
 	if _, err := storage.StoreRead(f.svc.Store(), func(s *domain.AppState) (struct{}, error) {
-		r.ColonySignature, err = domain.SignWithPrivateKey(s.Colonies[venus.ID].PrivateKey, r.Signable())
+		r.ColonySignature, err = s.Colonies[venus.ID].Sign(r.Signable())
 		return struct{}{}, err
 	}); err != nil {
 		t.Fatal(err)

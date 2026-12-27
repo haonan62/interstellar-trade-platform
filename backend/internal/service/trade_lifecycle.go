@@ -110,7 +110,7 @@ func requestCancel(actor *domain.User, colony *domain.Colony, trade *domain.Trad
 		return domain.Forbidden("only the buyer can request cancellation of an acceptance")
 	}
 	now := domain.NowUTC()
-	sig, err := domain.SignWithPrivateKey(buyer.PrivateKey, domain.CancelUserSignable{TradeID: trade.ID, BuyerUserID: buyer.ID, BuyerColonyID: colony.ID, RequestedAt: now})
+	sig, err := buyer.Sign(domain.CancelUserSignable{TradeID: trade.ID, BuyerUserID: buyer.ID, BuyerColonyID: colony.ID, RequestedAt: now})
 	if err != nil {
 		return domain.InternalErr(err.Error())
 	}
