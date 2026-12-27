@@ -57,7 +57,7 @@ func TestUsersSeeOnlyTheirOwnColonysRecord(t *testing.T) {
 	}
 	_, err = f.svc.GetTrade(f.admin, tr.ID, "")
 	wantStatus(t, err, http.StatusBadRequest, "ambiguous for super_admin")
-	_, err = f.svc.CancelTrade(f.admin, tr.ID, "")
+	_, err = f.svc.CancelTrade(f.admin, tr.ID, "", nil)
 	wantStatus(t, err, http.StatusBadRequest, "withdraw or cancel request?")
 }
 
@@ -204,7 +204,7 @@ func TestOfferToAnAddress(t *testing.T) {
 		if r := f.record(t, f.mars, tr.ID); r.Status != "received" || r.BuyerUserID != f.buyer {
 			t.Fatalf("%q: %+v", address, r)
 		}
-		if _, err := f.svc.AcceptTrade(f.login(t, "buyer"), tr.ID); err != nil {
+		if _, err := f.svc.AcceptTrade(f.login(t, "buyer"), tr.ID, nil); err != nil {
 			t.Fatal(err)
 		}
 		f.deliver(t, f.mars, f.earth)

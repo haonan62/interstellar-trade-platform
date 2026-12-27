@@ -222,7 +222,7 @@ func TestPG_ImportLocksOnlyTheReceivingColony(t *testing.T) {
 	go func() {
 		_, err := f.importInto(f.mars, b)
 		if err == nil {
-			_, err = f.svc.AcceptTrade(f.admin, tr.ID)
+			_, err = f.svc.AcceptTrade(f.admin, tr.ID, nil)
 		}
 		done <- err
 	}()

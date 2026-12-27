@@ -152,7 +152,9 @@ func (s *Service) GetTrade(token, tradeID, colonyID string) (domain.TradeView, e
 		if err != nil {
 			return domain.TradeView{}, err
 		}
-		return toTradeView(trade), nil
+		view := toTradeView(trade)
+		view.SignedOffer, view.SignedAcceptance = trade.SignedOffer, trade.SignedAcceptance
+		return view, nil
 	})
 }
 
@@ -247,7 +249,7 @@ func toUserView(user *domain.User) domain.UserView {
 	}
 	roles := append([]string{}, user.Roles...)
 	sort.Strings(roles)
-	return domain.UserView{ID: user.ID, Username: user.Username, DisplayName: user.DisplayName, ColonyID: user.ColonyID, Roles: roles, CreatedAt: user.CreatedAt, Active: user.Active, MFAEnabled: user.MFAEnabled}
+	return domain.UserView{ID: user.ID, Username: user.Username, DisplayName: user.DisplayName, ColonyID: user.ColonyID, Roles: roles, CreatedAt: user.CreatedAt, Active: user.Active, MFAEnabled: user.MFAEnabled, SignsOnDevice: user.SignsOnDevice()}
 }
 
 // strangerView is what users of one colony see of another on the same server:

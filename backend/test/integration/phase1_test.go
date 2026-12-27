@@ -201,7 +201,7 @@ func propertyWalk(t *testing.T, setup func(*testing.T) *fixture) {
 				case 1, 2:
 					what = "accept"
 					if len(trades) > 0 {
-						_, _ = mars.svc.AcceptTrade(mars.admin, pick())
+						_, _ = mars.svc.AcceptTrade(mars.admin, pick(), nil)
 					}
 				case 3:
 					what = "export"
@@ -238,7 +238,7 @@ func propertyWalk(t *testing.T, setup func(*testing.T) *fixture) {
 						if rng.Intn(4) != 0 {
 							colony = f.mars
 						}
-						_, _ = f.at(colony).svc.CancelTrade(f.at(colony).admin, id, colony)
+						_, _ = f.at(colony).svc.CancelTrade(f.at(colony).admin, id, colony, nil)
 					}
 				case 8:
 					what = "clock+sweep"

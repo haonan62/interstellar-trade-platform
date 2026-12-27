@@ -62,6 +62,9 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/trades", a.handleListTrades)
 	mux.HandleFunc("GET /api/v1/trades/{id}", a.handleGetTrade)
 	mux.HandleFunc("POST /api/v1/trades/offers", a.handleCreateOffer)
+	mux.HandleFunc("POST /api/v1/trades/offers/draft", a.handleDraftOffer)
+	mux.HandleFunc("POST /api/v1/trades/{id}/accept/draft", a.handleDraftAcceptance)
+	mux.HandleFunc("POST /api/v1/trades/{id}/cancel/draft", a.handleDraftCancel)
 	mux.HandleFunc("POST /api/v1/trades/{id}/accept", a.handleAcceptTrade)
 	mux.HandleFunc("POST /api/v1/trades/{id}/cancel", a.handleCancelTrade)
 	mux.HandleFunc("POST /api/v1/trades/{id}/force-refund", a.handleForceRefund)
@@ -330,7 +333,12 @@ func (a *API) handleMint(w http.ResponseWriter, r *http.Request) {
 func (a *API) token(r *http.Request) string { return domain.BearerToken(r.Header.Get("Authorization")) }
 
 func (a *API) handleCancelTrade(w http.ResponseWriter, r *http.Request) {
-	v, err := a.service.CancelTrade(a.token(r), r.PathValue("id"), r.URL.Query().Get("colony_id"))
+	req, err := decodeSignRequest(r)
+	if err != nil {
+		a.writeError(w, err)
+		return
+	}
+	v, err := a.service.CancelTrade(a.token(r), r.PathValue("id"), r.URL.Query().Get("colony_id"), req.Signed)
 	if err != nil {
 		a.writeError(w, err)
 		return
@@ -437,7 +445,12 @@ func (a *API) handleCreateOffer(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, v)
 }
 func (a *API) handleAcceptTrade(w http.ResponseWriter, r *http.Request) {
-	v, err := a.service.AcceptTrade(domain.BearerToken(r.Header.Get("Authorization")), r.PathValue("id"))
+	req, err := decodeSignRequest(r)
+	if err != nil {
+		a.writeError(w, err)
+		return
+	}
+	v, err := a.service.AcceptTrade(a.token(r), r.PathValue("id"), req.Signed)
 	if err != nil {
 		a.writeError(w, err)
 		return

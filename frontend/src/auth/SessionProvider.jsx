@@ -32,6 +32,8 @@ export function SessionProvider({ children }) {
           qc.removeQueries({ predicate: (q) => q.queryKey[0] !== 'me' && q.queryKey[0] !== 'bootstrap' })
         }
         if (err.code === 'mfa_enrollment_required') setMfaEnrollmentRequired(true)
+        // A device was added in another tab or browser.
+        if (err.code === 'signature_required') qc.invalidateQueries({ queryKey: keys.me })
       }),
     [qc],
   )

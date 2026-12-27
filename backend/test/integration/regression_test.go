@@ -47,7 +47,7 @@ func TestIssue1_AcceptTradeFailureDoesNotDebitBuyer(t *testing.T) {
 		return struct{}{}, nil
 	})
 	before := f.snapshot(t)
-	if _, err := f.svc.AcceptTrade(f.admin, tr.ID); err == nil {
+	if _, err := f.svc.AcceptTrade(f.admin, tr.ID, nil); err == nil {
 		t.Fatal("expected AcceptTrade to fail")
 	}
 	if got := f.balance(t, f.mars, f.buyer); got != 1000 {

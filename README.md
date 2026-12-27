@@ -33,7 +33,7 @@ frontend/src/
   lib/                formatting and domain constants
 deploy/             nginx.conf, nginx-http-bootstrap.conf, RUNBOOK.md
 docs/               design docs per phase, production-readiness checklist
-scripts/            demo.sh, pg_backup.sh, pg_restore_drill.sh, nginx_check.sh, smoke_security.sh
+scripts/            demo.sh, pg_backup.sh, pg_restore_drill.sh, nginx_check.sh, smoke_security.sh, sign-example.mjs
 Dockerfile          multi-stage build (frontend, backend, FROM scratch runtime)
 compose.yml         API container (JSON-file store)
 compose.postgres.yml  overlay: adds PostgreSQL and points the API at it
@@ -203,6 +203,7 @@ Relay         POST /relay/export   /relay/import
 - [deploy/RUNBOOK.md](deploy/RUNBOOK.md): deployment and operations
 - [docs/phase1-design.md](docs/phase1-design.md): trade rules, expiry/refund, ledger conservation
 - [docs/colony-separation-design.md](docs/colony-separation-design.md): how colonies stay independent: trade records, messages, decisions
+- [docs/signing-keys-design.md](docs/signing-keys-design.md): what signatures prove, signed texts, signing on the user's device
 - [docs/phase3-design.md](docs/phase3-design.md): PostgreSQL, HA, backups and restore drill
 - [docs/phase4-design.md](docs/phase4-design.md): security hardening
 - [docs/phase5-design.md](docs/phase5-design.md): deployment and observability
@@ -210,6 +211,6 @@ Relay         POST /relay/export   /relay/import
 
 ## Notes
 
-- This is a POC: colonies are simulated inside one process and one database, the server signs on behalf of users, and private keys and MFA secrets are stored unencrypted. Do not use real value.
+- This is a POC: colonies are simulated inside one process and one database, the server signs on behalf of users until they add a signing device, private keys are stored unencrypted unless `KEY_ENCRYPTION_KEY` is set, and MFA secrets always are. Do not use real value.
 - The system is intentionally asynchronous; light-delay latency is a design assumption.
 

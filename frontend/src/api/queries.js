@@ -11,6 +11,8 @@ export const keys = {
   users: ['users'],
   accounts: ['accounts'],
   trades: ['trades'],
+  trade: (t) => ['trades', t?.colony_id, t?.id],
+  devices: ['devices'],
   approvals: ['approvals'],
   ledger: (colonyId) => ['ledger', colonyId],
   integrity: ['integrity'],
@@ -24,6 +26,8 @@ export const useColonies = () => useQuery({ queryKey: keys.colonies, queryFn: ap
 export const useUsers = () => useQuery({ queryKey: keys.users, queryFn: api.users, select: asArray })
 export const useAccounts = () => useQuery({ queryKey: keys.accounts, queryFn: api.accounts, select: asArray })
 export const useTrades = () => useQuery({ queryKey: keys.trades, queryFn: api.trades, select: asArray })
+// One trade with what its users signed.
+export const useTrade = (t) => useQuery({ queryKey: keys.trade(t), queryFn: () => api.trade(t.id, t.colony_id), enabled: !!t })
 export const useApprovals = (enabled = true) =>
   useQuery({ queryKey: keys.approvals, queryFn: api.approvals, select: asArray, enabled })
 export const useLedger = (colonyId) =>

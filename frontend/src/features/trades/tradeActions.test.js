@@ -20,4 +20,7 @@ describe('tradeActions', () => {
     ['nothing once credited', seller, record('seller', 'credited'), []],
     ['nothing on an expired offer', buyer, record('buyer', 'expired'), []],
   ])('%s', (_, user, trade, want) => expect(allowed(user, trade)).toEqual(want))
+
+  it('super admin cannot sign for a buyer with a device', () =>
+    expect(tradeActions(root, record('buyer', 'accepted'), { signs_on_device: true })).toMatchObject({ requestRefund: false, forceRefund: true }))
 })
