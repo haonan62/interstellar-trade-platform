@@ -18,7 +18,7 @@ RUN npm run build
 
 # ─── Stage 2: Build the Go backend ───────────────────────────────────────────
 # Must be >= the "go" directive in backend/go.mod (GOTOOLCHAIN=local in this image).
-FROM golang:1.26.12-alpine@sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892594482eac973bbe AS backend-builder
+FROM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS backend-builder
 
 WORKDIR /app/backend
 # go.sum pins the module versions (pgx, x/crypto).
