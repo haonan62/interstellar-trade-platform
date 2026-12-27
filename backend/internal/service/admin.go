@@ -137,10 +137,12 @@ func (s *Service) RevokeTrust(token, colonyID string, req RevokeTrustRequest) (d
 			return domain.ColonyView{}, domain.Conflict("colony does not trust this peer")
 		}
 		delete(colony.TrustedColonies, req.PeerColonyID)
-		delete(colony.PeerKeys, req.PeerColonyID)
 		if req.KeyStolen {
 			delete(colony.RevokedColonies, req.PeerColonyID)
+			delete(colony.PeerKeys, req.PeerColonyID)
 		} else {
+			// A key change in progress goes on. The peer signs with its former key
+			// until it hears from this colony, and announces a new one only once.
 			colony.RevokedColonies[req.PeerColonyID] = key
 		}
 		if err := appendLedger(colony, "peer_trust_revoked", actor.ID, map[string]any{"peer_colony_id": req.PeerColonyID, "key_stolen": req.KeyStolen}); err != nil {
