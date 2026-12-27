@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"net/http"
 	"testing"
 	"time"
 
@@ -30,10 +31,10 @@ func TestExpiredOfferCannotBeAcceptedAndIsSwept(t *testing.T) {
 	if got := f.balance(t, f.mars, f.buyer); got != 1000 {
 		t.Fatalf("buyer debited: %d", got)
 	}
-	if n, err := f.svc.SweepExpired(); err != nil || n != 1 {
+	if n, err := f.svc.SweepExpired(); err != nil || n != 2 { // each side's own record
 		t.Fatalf("sweep n=%d err=%v", n, err)
 	}
-	if got := f.status(t, tr.ID); got != domain.StatusExpired {
+	if got := f.status(t, tr.ID); got != "expired/expired" {
 		t.Fatalf("status %s", got)
 	}
 	if n, _ := f.svc.SweepExpired(); n != 0 {
@@ -42,7 +43,7 @@ func TestExpiredOfferCannotBeAcceptedAndIsSwept(t *testing.T) {
 	// A late-delivered duplicate offer must not resurrect it.
 	replay := f.signedEnvelope(t, f.earth, f.mars, "offer", offerPayloadOf(t, f, tr.ID))
 	_, _ = f.importInto(f.mars, bundleOf(f.earth, f.mars, replay))
-	if got := f.status(t, tr.ID); got != domain.StatusExpired {
+	if got := f.status(t, tr.ID); got != "expired/expired" {
 		t.Fatalf("expired offer resurrected: %s", got)
 	}
 }
@@ -61,31 +62,61 @@ func TestSweepNeverTouchesEscrow(t *testing.T) {
 		t.Fatal(err)
 	}
 	advance(24 * time.Hour)
-	if n, _ := f.svc.SweepExpired(); n != 0 {
-		t.Fatal("sweep touched an escrowed trade")
+	if n, _ := f.svc.SweepExpired(); n != 1 { // the seller colony does not know yet
+		t.Fatalf("swept %d records", n)
 	}
-	if got := f.status(t, tr.ID); got != domain.StatusAcceptancePendingExport {
+	if got := f.status(t, tr.ID); got != "expired/accepted" {
 		t.Fatalf("status %s", got)
 	}
 }
 
-func TestCancelOfferBySeller(t *testing.T) {
+func TestWithdrawnOfferReachesTheBuyerColonyByMessage(t *testing.T) {
 	f := newFixture(t)
 	tr := f.offer(t, 100)
-	b := f.export(t, f.earth, f.mars)
-	if _, err := f.svc.CancelTrade(f.admin, tr.ID); err != nil {
-		t.Fatal(err)
+	f.deliver(t, f.earth, f.mars)
+	f.withdraw(t, tr.ID)
+	if got := f.status(t, tr.ID); got != "withdrawn/received" {
+		t.Fatalf("status %s: the buyer colony cannot know yet", got)
 	}
-	if got := f.status(t, tr.ID); got != domain.StatusCancelled {
+	f.deliver(t, f.earth, f.mars)
+	if got := f.status(t, tr.ID); got != "withdrawn/withdrawn" {
 		t.Fatalf("status %s", got)
 	}
-	// The stale offer arrives afterwards and must be ignored.
-	res, err := f.importInto(f.mars, b)
-	if err != nil || res.ImportedCount != 0 {
-		t.Fatalf("stale offer imported: %+v %v", res, err)
+	if _, err := f.svc.AcceptTrade(f.admin, tr.ID); err == nil {
+		t.Fatal("accepted a withdrawn offer")
 	}
-	if got := f.status(t, tr.ID); got != domain.StatusCancelled {
+}
+
+// The buyer accepts before the withdrawal arrives: the payment comes back.
+func TestAcceptanceCrossingAWithdrawalIsRefunded(t *testing.T) {
+	f := newFixture(t)
+	tr := f.acceptedTrade(t, 100)
+	f.withdraw(t, tr.ID)
+	f.deliver(t, f.earth, f.mars)
+	if got := f.status(t, tr.ID); got != "withdrawn/accepted" {
 		t.Fatalf("status %s", got)
+	}
+	f.deliver(t, f.mars, f.earth)
+	f.deliver(t, f.earth, f.mars)
+	if got := f.status(t, tr.ID); got != "refund_decided/refunded" {
+		t.Fatalf("status %s", got)
+	}
+	if b, s := f.balance(t, f.mars, f.buyer), f.balance(t, f.earth, f.seller); b != 1000 || s != 0 {
+		t.Fatalf("buyer %d seller %d", b, s)
+	}
+}
+
+// Same, but the acceptance is lost and only the buyer's cancel request arrives.
+func TestCancelRequestForAWithdrawnOfferIsRefunded(t *testing.T) {
+	f := newFixture(t)
+	tr := f.acceptedTrade(t, 100)
+	f.withdraw(t, tr.ID)
+	f.export(t, f.mars, f.earth) // lost
+	f.requestCancel(t, tr.ID)
+	f.deliver(t, f.mars, f.earth)
+	f.deliver(t, f.earth, f.mars)
+	if got := f.status(t, tr.ID); got != "refund_decided/refunded" || f.balance(t, f.mars, f.buyer) != 1000 {
+		t.Fatalf("status %s, buyer %d", got, f.balance(t, f.mars, f.buyer))
 	}
 }
 
@@ -98,9 +129,7 @@ func TestCancelRequestRefundsAndLateAcceptanceIsIgnored(t *testing.T) {
 	if got := f.balance(t, f.mars, f.buyer); got != 900 {
 		t.Fatalf("buyer balance %d", got)
 	}
-	if _, err := f.svc.CancelTrade(f.admin, tr.ID); err != nil {
-		t.Fatal(err)
-	}
+	f.requestCancel(t, tr.ID)
 	if got := f.balance(t, f.mars, f.buyer); got != 900 {
 		t.Fatalf("buyer refunded locally before seller decision: %d", got)
 	}
@@ -112,7 +141,7 @@ func TestCancelRequestRefundsAndLateAcceptanceIsIgnored(t *testing.T) {
 	if _, err := f.importInto(f.earth, onlyType(all, "cancel_request")); err != nil {
 		t.Fatal(err)
 	}
-	if got := f.status(t, tr.ID); got != domain.StatusRefundPendingExport {
+	if got := f.status(t, tr.ID); got != "refund_decided/accepted" {
 		t.Fatalf("status %s", got)
 	}
 	if got := f.balance(t, f.earth, f.seller); got != 0 {
@@ -122,7 +151,7 @@ func TestCancelRequestRefundsAndLateAcceptanceIsIgnored(t *testing.T) {
 	if _, err := f.importInto(f.mars, f.export(t, f.earth, f.mars)); err != nil {
 		t.Fatal(err)
 	}
-	if got := f.status(t, tr.ID); got != domain.StatusRefunded {
+	if got := f.status(t, tr.ID); got != "refund_decided/refunded" {
 		t.Fatalf("status %s", got)
 	}
 	if got := f.balance(t, f.mars, f.buyer); got != 1000 {
@@ -143,9 +172,7 @@ func TestCancelRequestRefundsAndLateAcceptanceIsIgnored(t *testing.T) {
 func TestCancelAfterSellerCreditedIsMoot(t *testing.T) {
 	f := newFixture(t)
 	tr := f.acceptedTrade(t, 100)
-	if _, err := f.svc.CancelTrade(f.admin, tr.ID); err != nil {
-		t.Fatal(err)
-	}
+	f.requestCancel(t, tr.ID)
 	all := f.export(t, f.mars, f.earth)
 	// acceptance is ordered before cancel in the outbox
 	if _, err := f.importInto(f.earth, all); err != nil {
@@ -154,7 +181,7 @@ func TestCancelAfterSellerCreditedIsMoot(t *testing.T) {
 	if got := f.balance(t, f.earth, f.seller); got != 100 {
 		t.Fatalf("seller balance %d", got)
 	}
-	if got := f.status(t, tr.ID); got != domain.StatusSettlementPendingExport {
+	if got := f.status(t, tr.ID); got != "credited/accepted" {
 		t.Fatalf("status %s", got)
 	}
 	if got := f.balance(t, f.mars, f.buyer); got != 900 {
@@ -165,17 +192,14 @@ func TestCancelAfterSellerCreditedIsMoot(t *testing.T) {
 func TestLateAcceptanceIsRefundedNotCredited(t *testing.T) {
 	f := newFixture(t)
 	tr := f.acceptedTrade(t, 100)
-	// Simulate: offer expired before the buyer-attested acceptance time.
-	_, _ = storage.StoreUpdate(f.svc.Store(), func(s *domain.AppState) (struct{}, error) {
-		s.Trades[tr.ID].ExpiresAt = time.Now().Add(-48 * time.Hour).UTC().Format(time.RFC3339)
-		return struct{}{}, nil
+	// Mars claims an acceptance time after Earth's expiry.
+	f.editRecord(t, f.earth, tr.ID, func(r *domain.Trade) {
+		r.ExpiresAt = time.Now().Add(-48 * time.Hour).UTC().Format(time.RFC3339)
 	})
-	// ExpiresAt is covered by the seller's signature on the offer, but the
-	// seller colony enforces its own stored value, which is what we changed.
 	if _, err := f.importInto(f.earth, f.export(t, f.mars, f.earth)); err != nil {
 		t.Fatal(err)
 	}
-	if got := f.status(t, tr.ID); got != domain.StatusRefundPendingExport {
+	if got := f.status(t, tr.ID); got != "refund_decided/accepted" {
 		t.Fatalf("status %s", got)
 	}
 	if got := f.balance(t, f.earth, f.seller); got != 0 {
@@ -189,43 +213,79 @@ func TestLateAcceptanceIsRefundedNotCredited(t *testing.T) {
 	}
 }
 
-func TestAcceptanceForClosedOfferIsRefunded(t *testing.T) {
-	f := newFixture(t)
-	tr := f.acceptedTrade(t, 100)
-	// Seller colony's view: it had already expired the offer.
-	_, _ = storage.StoreUpdate(f.svc.Store(), func(s *domain.AppState) (struct{}, error) {
-		s.Trades[tr.ID].Status = domain.StatusExpired
-		return struct{}{}, nil
-	})
-	if _, err := f.importInto(f.earth, f.export(t, f.mars, f.earth)); err != nil {
-		t.Fatal(err)
-	}
-	if got := f.status(t, tr.ID); got != domain.StatusRefundPendingExport {
-		t.Fatalf("status %s", got)
-	}
-	if got := f.balance(t, f.earth, f.seller); got != 0 {
-		t.Fatalf("seller credited %d", got)
+// Signed in time, but slow: still credited until the settle-by date.
+func TestTimelyAcceptanceIsCreditedUntilTheSettleByDate(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		delay    time.Duration
+		oldOffer bool // from before the settle-by date existed
+		status   string
+		seller   int64
+		custom   int64
+	}{
+		{name: "after expiry", delay: 10 * 24 * time.Hour, status: "credited/settled", seller: 100},
+		{name: "after settle-by", delay: 40 * 24 * time.Hour, status: "refund_decided/refunded"},
+		{name: "old offer after expiry", delay: 10 * 24 * time.Hour, oldOffer: true, status: "credited/settled", seller: 100},
+		{name: "old offer after the default", delay: 40 * 24 * time.Hour, oldOffer: true, status: "refund_decided/refunded"},
+		{name: "chosen window", delay: 40 * 24 * time.Hour, custom: 60 * 86400, status: "credited/settled", seller: 100},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			advance := useClock(t)
+			f := newFixture(t)
+			tr, err := f.svc.CreateOffer(f.admin, service.CreateOfferRequest{SellerUserID: f.seller, BuyerUserID: f.buyer, Asset: "ore", Price: 100, TTLSeconds: 60, SettleWithinSeconds: c.custom})
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.deliver(t, f.earth, f.mars)
+			if _, err := f.svc.AcceptTrade(f.admin, tr.ID); err != nil {
+				t.Fatal(err)
+			}
+			if c.oldOffer {
+				f.editRecord(t, f.earth, tr.ID, func(r *domain.Trade) { r.SettleBy = "" })
+			}
+			advance(c.delay)
+			if _, err := f.svc.SweepExpired(); err != nil {
+				t.Fatal(err)
+			}
+			if got := f.status(t, tr.ID); got != "expired/accepted" {
+				t.Fatalf("status %s", got)
+			}
+			f.deliver(t, f.mars, f.earth)
+			f.deliver(t, f.earth, f.mars)
+			if got := f.status(t, tr.ID); got != c.status || f.balance(t, f.earth, f.seller) != c.seller || f.balance(t, f.mars, f.buyer) != 1000-c.seller {
+				t.Fatalf("status %s, seller %d, buyer %d", got, f.balance(t, f.earth, f.seller), f.balance(t, f.mars, f.buyer))
+			}
+			if r := f.integrity(t); !r.OK {
+				t.Fatal(r.Err())
+			}
+		})
 	}
 }
 
-func TestRefundWithoutSellerDecisionIsRejected(t *testing.T) {
+// A refund or settlement for something the buyer colony never paid moves no
+// money and does not block the bundle; an administrator has to look at it.
+func TestMessagesThatContradictTheBuyersRecordAreHeld(t *testing.T) {
 	f := newFixture(t)
-	tr := f.acceptedTrade(t, 100)
-	env := f.signedEnvelope(t, f.earth, f.mars, "refund", domain.RefundPayload{TradeID: tr.ID, BuyerUserID: f.buyer, BuyerColonyID: f.mars, SellerColonyID: f.earth, RefundAmount: 100, Reason: "forged", DecidedAt: domain.NowUTC()})
-	if _, err := f.importInto(f.mars, bundleOf(f.earth, f.mars, env)); err == nil {
-		t.Fatal("refund accepted although the seller colony never decided it")
+	tr := f.offer(t, 100)
+	f.deliver(t, f.earth, f.mars)
+	refund := f.signedEnvelope(t, f.earth, f.mars, "refund", domain.RefundPayload{TradeID: tr.ID, BuyerUserID: f.buyer, BuyerColonyID: f.mars, SellerColonyID: f.earth, RefundAmount: 100, DecidedAt: domain.NowUTC()})
+	settle := f.signedEnvelope(t, f.earth, f.mars, "settlement", domain.SettlementPayload{TradeID: tr.ID, SellerUserID: f.seller, SellerColonyID: f.earth, CreditAmount: 100, AcceptedFromColony: f.mars, SettledAt: domain.NowUTC()})
+	res, err := f.importInto(f.mars, bundleOf(f.earth, f.mars, refund, settle))
+	if err != nil || res.Held != 2 || res.ImportedCount != 0 {
+		t.Fatalf("%+v %v", res, err)
 	}
-	if got := f.balance(t, f.mars, f.buyer); got != 900 {
-		t.Fatalf("buyer balance %d", got)
+	if got := f.status(t, tr.ID); got != "offered/received" || f.balance(t, f.mars, f.buyer) != 1000 {
+		t.Fatalf("status %s, buyer %d", got, f.balance(t, f.mars, f.buyer))
+	}
+	if r := f.integrity(t); !r.OK {
+		t.Fatal(r.Err())
 	}
 }
 
 func TestReplayedRefundDoesNotDoubleCredit(t *testing.T) {
 	f := newFixture(t)
 	tr := f.acceptedTrade(t, 100)
-	if _, err := f.svc.CancelTrade(f.admin, tr.ID); err != nil {
-		t.Fatal(err)
-	}
+	f.requestCancel(t, tr.ID)
 	all := f.export(t, f.mars, f.earth)
 	if _, err := f.importInto(f.earth, onlyType(all, "cancel_request")); err != nil {
 		t.Fatal(err)
@@ -258,23 +318,98 @@ func TestForceRefundNeedsSecondAdmin(t *testing.T) {
 	if _, err := f.svc.DecideApproval(f.admin, pa.ID, true); err != nil {
 		t.Fatal(err)
 	}
-	if got := f.balance(t, f.mars, f.buyer); got != 1000 {
-		t.Fatalf("buyer balance %d", got)
-	}
-	if got := f.status(t, tr.ID); got != domain.StatusRefunded {
-		t.Fatalf("status %s", got)
-	}
 	if _, err := f.svc.DecideApproval(f.admin, pa.ID, true); err == nil {
 		t.Fatal("approval executed twice")
 	}
-	// The original acceptance arriving later must not credit the seller.
-	res, err := f.importInto(f.earth, f.export(t, f.mars, f.earth))
-	if err != nil || res.ImportedCount != 0 {
-		t.Fatalf("acceptance applied after force refund: %+v %v", res, err)
+	f.wantForceRefunded(t, tr.ID, 1100)
+	_, err = f.svc.ProposeForceRefund(marsAdmin, tr.ID)
+	wantStatus(t, err, http.StatusConflict, "second force refund")
+}
+
+// wantForceRefunded: the buyer has the money back as a mint, and the payment is
+// still in escrow.
+func (f *fixture) wantForceRefunded(t *testing.T, tradeID string, minted int64) {
+	t.Helper()
+	if got := f.balance(t, f.mars, f.buyer); got != 1000 {
+		t.Fatalf("buyer balance %d", got)
 	}
-	if got := f.balance(t, f.earth, f.seller); got != 0 {
-		t.Fatalf("seller credited %d", got)
+	if r := f.record(t, f.mars, tradeID); r.Status != domain.StatusAccepted || r.ForceRefundedAt == "" {
+		t.Fatalf("buyer record %+v", r)
 	}
+	f.wantMinted(t, minted)
+}
+
+func (f *fixture) wantMinted(t *testing.T, want int64) {
+	t.Helper()
+	got, _ := storage.StoreRead(f.svc.Store(), func(s *domain.AppState) (int64, error) { return s.Colonies[f.mars].MintedTotal, nil })
+	if got != want {
+		t.Fatalf("minted %d, want %d", got, want)
+	}
+	if r := f.integrity(t); !r.OK {
+		t.Fatal(r.Err())
+	}
+}
+
+func (f *fixture) forceRefund(t *testing.T, tradeID string) error {
+	t.Helper()
+	marsAdmin, _ := f.secondAdmin(t, f.mars, "marsadmin")
+	pa, err := f.svc.ProposeForceRefund(marsAdmin, tradeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.svc.DecideApproval(f.admin, pa.ID, true)
+	return err
+}
+
+// The seller colony cannot know about the force refund, so it credits a late
+// acceptance: the new money stays counted as minted.
+func TestForceRefundThenSettlementKeepsTheMint(t *testing.T) {
+	f := newFixture(t)
+	tr := f.acceptedTrade(t, 100)
+	if err := f.forceRefund(t, tr.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.deliver(t, f.mars, f.earth)
+	f.deliver(t, f.earth, f.mars)
+	if got := f.status(t, tr.ID); got != "credited/settled" || f.balance(t, f.earth, f.seller) != 100 || f.balance(t, f.mars, f.buyer) != 1000 {
+		t.Fatalf("status %s, seller %d, buyer %d", got, f.balance(t, f.earth, f.seller), f.balance(t, f.mars, f.buyer))
+	}
+	f.wantMinted(t, 1100)
+}
+
+func TestForceRefundThenRefundCancelsTheMint(t *testing.T) {
+	f := newFixture(t)
+	tr := f.acceptedTrade(t, 100)
+	if err := f.forceRefund(t, tr.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.export(t, f.mars, f.earth) // acceptance lost
+	f.requestCancel(t, tr.ID)
+	f.deliver(t, f.mars, f.earth)
+	refund := f.export(t, f.earth, f.mars)
+	for range 2 { // delivered twice
+		if _, err := f.importInto(f.mars, refund); err != nil {
+			t.Fatal(err)
+		}
+		if got := f.status(t, tr.ID); got != "refund_decided/refunded" || f.balance(t, f.mars, f.buyer) != 1000 {
+			t.Fatalf("status %s, buyer %d: must not be paid twice", got, f.balance(t, f.mars, f.buyer))
+		}
+		f.wantMinted(t, 1000)
+	}
+}
+
+func TestForceRefundCountsAgainstTheMintCap(t *testing.T) {
+	f := newFixture(t)
+	capv := int64(1050)
+	if _, err := f.svc.SetPolicy(f.admin, f.mars, service.PolicyRequest{MintCap: &capv}); err != nil {
+		t.Fatal(err)
+	}
+	tr := f.acceptedTrade(t, 100)
+	wantStatus(t, f.forceRefund(t, tr.ID), http.StatusConflict, "beyond the cap")
+	if got := f.balance(t, f.mars, f.buyer); got != 900 {
+		t.Fatalf("buyer %d", got)
+	}
+	f.wantMinted(t, 1000)
 }
 
 func TestMintDualControlAndCap(t *testing.T) {
@@ -373,8 +508,8 @@ func offerPayloadOf(t *testing.T, f *fixture, tradeID string) domain.OfferPayloa
 	t.Helper()
 	var p domain.OfferPayload
 	_, _ = storage.StoreRead(f.svc.Store(), func(s *domain.AppState) (struct{}, error) {
-		tr := s.Trades[tradeID]
-		p = domain.OfferPayload{TradeID: tr.ID, Asset: tr.Asset, Price: tr.Price, SellerUserID: tr.SellerUserID, SellerName: s.Users[tr.SellerUserID].DisplayName, SellerColonyID: tr.SellerColonyID, BuyerUserID: tr.BuyerUserID, BuyerName: s.Users[tr.BuyerUserID].DisplayName, BuyerColonyID: tr.BuyerColonyID, CreatedAt: tr.CreatedAt, ExpiresAt: tr.ExpiresAt, SellerSignature: tr.SellerSignature}
+		tr := s.Trade(f.earth, tradeID)
+		p = domain.OfferPayload{TradeID: tr.ID, Asset: tr.Asset, Price: tr.Price, SellerUserID: tr.SellerUserID, SellerName: s.Users[tr.SellerUserID].DisplayName, SellerColonyID: tr.SellerColonyID, BuyerUserID: tr.BuyerUserID, BuyerName: s.Users[tr.BuyerUserID].DisplayName, BuyerColonyID: tr.BuyerColonyID, CreatedAt: tr.CreatedAt, ExpiresAt: tr.ExpiresAt, SellerSignature: tr.SellerSignature, SettleBy: tr.SettleBy, BuyerUsername: tr.BuyerUsername}
 		return struct{}{}, nil
 	})
 	return p

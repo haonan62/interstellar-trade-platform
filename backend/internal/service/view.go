@@ -20,7 +20,13 @@ func (s *Service) Dashboard(token string) (domain.Dashboard, error) {
 		}
 		d.Counts.Colonies = len(state.Colonies)
 		d.Counts.Users = len(state.Users)
-		d.Counts.Trades = len(filterTradesForActor(state, actor))
+		seen := map[string]bool{} // both sides' records of a trade count once
+		for _, t := range state.Trades {
+			if tradeVisibleToActor(t, actor) {
+				seen[t.ID] = true
+			}
+		}
+		d.Counts.Trades = len(seen)
 		accounts := 0
 		for _, c := range state.Colonies {
 			accounts += len(c.Accounts)
@@ -40,7 +46,7 @@ func (s *Service) Dashboard(token string) (domain.Dashboard, error) {
 			colony := state.Colonies[colonyID]
 			summary := domain.ColonySummary{Colony: toColonyView(colony), Accounts: len(colony.Accounts)}
 			for _, t := range state.Trades {
-				if t.SellerColonyID == colonyID || t.BuyerColonyID == colonyID {
+				if t.ColonyID == colonyID {
 					summary.TradesInvolved++
 				}
 			}
@@ -127,18 +133,18 @@ func (s *Service) ListTrades(token string) ([]domain.TradeView, error) {
 		return filterTradesForActor(state, actor), nil
 	})
 }
-func (s *Service) GetTrade(token, tradeID string) (domain.TradeView, error) {
+
+// GetTrade returns one record of a trade. colonyID is only needed by a
+// super_admin when both colonies are on this server.
+func (s *Service) GetTrade(token, tradeID, colonyID string) (domain.TradeView, error) {
 	return storage.StoreReadScoped(s.store, storage.Scope{Tokens: []string{token}, Trades: []string{tradeID}}, func(state *domain.AppState) (domain.TradeView, error) {
 		actor, err := actorFromToken(state, token)
 		if err != nil {
 			return domain.TradeView{}, err
 		}
-		trade := state.Trades[tradeID]
-		if trade == nil {
-			return domain.TradeView{}, domain.NotFound("trade not found")
-		}
-		if !tradeVisibleToActor(trade, actor) {
-			return domain.TradeView{}, domain.Forbidden("not allowed to view this trade")
+		trade, err := findRecord(state, actor, tradeID, colonyID, nil)
+		if err != nil {
+			return domain.TradeView{}, err
 		}
 		return toTradeView(state, trade), nil
 	})
@@ -194,20 +200,40 @@ func filterTradesForActor(state *domain.AppState, actor *domain.User) []domain.T
 	domain.SortTrades(out)
 	return out
 }
+
+// tradeVisibleToActor: a colony's records are for that colony's users only.
 func tradeVisibleToActor(trade *domain.Trade, actor *domain.User) bool {
-	if actor == nil || trade == nil {
-		return false
+	return domain.HasRole(actor, "super_admin") || (actor.ColonyID != "" && actor.ColonyID == trade.ColonyID)
+}
+
+func isBuyerRecord(t *domain.Trade) bool { return t.Side() == domain.SideBuyer }
+
+// findRecord returns the one record of a trade the actor means: their own
+// colony's, or for a super_admin any record that satisfies want (nil = any).
+// colonyID picks one when that is ambiguous.
+func findRecord(state *domain.AppState, actor *domain.User, tradeID, colonyID string, want func(*domain.Trade) bool) (*domain.Trade, error) {
+	var found, other *domain.Trade
+	for cid := range state.Colonies {
+		t := state.Trade(cid, tradeID)
+		if t == nil || !tradeVisibleToActor(t, actor) || (colonyID != "" && cid != colonyID) {
+			continue
+		}
+		if want != nil && !want(t) {
+			other = t
+			continue
+		}
+		if found != nil {
+			return nil, domain.BadRequest("both colonies of this trade are on this server; give colony_id")
+		}
+		found = t
 	}
-	if domain.HasRole(actor, "super_admin") {
-		return true
+	switch {
+	case found != nil:
+		return found, nil
+	case other != nil:
+		return nil, domain.Conflict("not possible for the " + other.Side() + " colony's record, which is " + other.Status)
 	}
-	if actor.ID == trade.SellerUserID || actor.ID == trade.BuyerUserID {
-		return true
-	}
-	if actor.ColonyID != "" && (actor.ColonyID == trade.SellerColonyID || actor.ColonyID == trade.BuyerColonyID) {
-		return true
-	}
-	return false
+	return nil, domain.NotFound("trade not found")
 }
 func toUserView(user *domain.User) domain.UserView {
 	if user == nil {
@@ -237,20 +263,9 @@ func toColonyView(colony *domain.Colony) domain.ColonyView {
 	return domain.ColonyView{ID: colony.ID, Name: colony.Name, PublicKey: colony.PublicKey, CreatedAt: colony.CreatedAt, Fingerprint: domain.Fingerprint(colony.ID, colony.PublicKey), TrustedColonies: trusted, PeerNames: names, NetObligations: obligations, NetClaims: claims, MintCap: domain.EffectiveMintCap(colony), MintedTotal: colony.MintedTotal, RequireDualControl: colony.RequireDualControl}
 }
 func toTradeView(state *domain.AppState, trade *domain.Trade) domain.TradeView {
-	seller, buyer := state.Users[trade.SellerUserID], state.Users[trade.BuyerUserID]
-	sellerColony, buyerColony := state.Colonies[trade.SellerColonyID], state.Colonies[trade.BuyerColonyID]
-	view := domain.TradeView{ID: trade.ID, Asset: trade.Asset, Price: trade.Price, SellerUserID: trade.SellerUserID, BuyerUserID: trade.BuyerUserID, SellerColonyID: trade.SellerColonyID, BuyerColonyID: trade.BuyerColonyID, Status: trade.Status, CreatedAt: trade.CreatedAt, AcceptedAt: trade.AcceptedAt, SettledAt: trade.SettledAt, CompletedAt: trade.CompletedAt, OfferEnvelopeID: trade.OfferEnvelopeID, AcceptanceEnvelopeID: trade.AcceptanceEnvelopeID, SettlementEnvelopeID: trade.SettlementEnvelopeID, ExpiresAt: trade.ExpiresAt, RefundedAt: trade.RefundedAt}
-	if seller != nil {
-		view.SellerName = seller.DisplayName
-	}
-	if buyer != nil {
-		view.BuyerName = buyer.DisplayName
-	}
-	if sellerColony != nil {
-		view.SellerColonyName = sellerColony.Name
-	}
-	if buyerColony != nil {
-		view.BuyerColonyName = buyerColony.Name
+	view := domain.TradeView{ID: trade.ID, ColonyID: trade.ColonyID, Side: trade.Side(), Asset: trade.Asset, Price: trade.Price, SellerUserID: trade.SellerUserID, SellerName: trade.SellerName, SellerColonyID: trade.SellerColonyID, SellerColonyName: trade.SellerColonyName, BuyerUserID: trade.BuyerUserID, BuyerName: trade.BuyerName, BuyerColonyID: trade.BuyerColonyID, BuyerColonyName: trade.BuyerColonyName, Status: trade.Status, CreatedAt: trade.CreatedAt, AcceptedAt: trade.AcceptedAt, SettledAt: trade.SettledAt, CompletedAt: trade.CompletedAt, OfferEnvelopeID: trade.OfferEnvelopeID, AcceptanceEnvelopeID: trade.AcceptanceEnvelopeID, SettlementEnvelopeID: trade.SettlementEnvelopeID, ExpiresAt: trade.ExpiresAt, SettleBy: trade.SettleBy, RefundedAt: trade.RefundedAt, ForceRefundedAt: trade.ForceRefundedAt, Reason: trade.Reason}
+	if view.BuyerName == "" {
+		view.BuyerName = trade.BuyerUsername
 	}
 	return view
 }

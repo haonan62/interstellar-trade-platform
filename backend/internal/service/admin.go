@@ -270,7 +270,7 @@ func (s *Service) mint(token string, req MintRequest, allowPropose bool) (MintOu
 			}
 			return MintOutcome{Pending: pa}, nil
 		}
-		view, err := applyMint(state, colony, req.UserID, req.Amount, actor.ID, "")
+		view, err := applyMint(state, colony, req.UserID, req.Amount, actor.ID, "", nil)
 		if err != nil {
 			return MintOutcome{}, err
 		}
@@ -280,7 +280,7 @@ func (s *Service) mint(token string, req MintRequest, allowPropose bool) (MintOu
 
 // applyMint is the only place supply is created. It enforces the per-colony
 // cap and checked arithmetic.
-func applyMint(state *domain.AppState, colony *domain.Colony, userID string, amount int64, actorID, approvedBy string) (domain.AccountView, error) {
+func applyMint(state *domain.AppState, colony *domain.Colony, userID string, amount int64, actorID, approvedBy string, details map[string]any) (domain.AccountView, error) {
 	acc, user := colony.Accounts[userID], state.Users[userID]
 	if acc == nil || user == nil {
 		return domain.AccountView{}, domain.NotFound("account not found")
@@ -301,6 +301,9 @@ func applyMint(state *domain.AppState, colony *domain.Colony, userID string, amo
 	payload := map[string]any{"user_id": user.ID, "amount": amount, "new_balance": acc.Balance, "minted_total": newTotal}
 	if approvedBy != "" {
 		payload["approved_by"] = approvedBy
+	}
+	for k, v := range details {
+		payload[k] = v
 	}
 	if err := appendLedger(colony, "funds_minted", actorID, payload); err != nil {
 		return domain.AccountView{}, domain.InternalErr(err.Error())

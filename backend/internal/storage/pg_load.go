@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
-	"strings"
 
 	"interstellar-trade-platform/backend/internal/domain"
 )
@@ -16,17 +15,18 @@ type pgOrig struct {
 	colonies  map[string]string // header JSON (Go-marshalled)
 	users     map[string]string
 	sessions  map[string]string
-	trades    map[string]string
+	trades    map[string]string // by domain.TradeKey
 	actions   map[string]string
 	locked    map[string]bool // colonies loaded for update (accounts/ledger/outbox are ours)
 	accounts  map[[2]string]int64
-	outbox    map[string]string  // envelope id -> colony id
-	processed map[[2]string]bool // (colony, envelope)
+	outbox    map[string]string    // envelope id -> colony id
+	processed map[[2]string]bool   // (colony, envelope)
+	held      map[[2]string]string // (colony, envelope) -> doc
 	_         struct{}
 }
 
 func newOrig() *pgOrig {
-	return &pgOrig{colonies: map[string]string{}, users: map[string]string{}, sessions: map[string]string{}, trades: map[string]string{}, actions: map[string]string{}, locked: map[string]bool{}, accounts: map[[2]string]int64{}, outbox: map[string]string{}, processed: map[[2]string]bool{}}
+	return &pgOrig{colonies: map[string]string{}, users: map[string]string{}, sessions: map[string]string{}, trades: map[string]string{}, actions: map[string]string{}, locked: map[string]bool{}, accounts: map[[2]string]int64{}, outbox: map[string]string{}, processed: map[[2]string]bool{}, held: map[[2]string]string{}}
 }
 
 type idSet map[string]bool
@@ -58,7 +58,7 @@ func jsonOf(v any) string { b, _ := json.Marshal(v); return string(b) }
 
 func colonyHeader(c *domain.Colony) *domain.Colony {
 	h := *c
-	h.Accounts, h.Ledger, h.Outbox, h.ProcessedEnvelopes = nil, nil, nil, nil
+	h.Accounts, h.Ledger, h.Outbox, h.ProcessedEnvelopes, h.Held = nil, nil, nil, nil, nil
 	return &h
 }
 
@@ -79,7 +79,7 @@ func (p *pgStore) load(ctx context.Context, tx *sql.Tx, sc Scope, write bool) (*
 		for _, q := range []struct {
 			set idSet
 			sql string
-		}{{users, `SELECT id FROM users`}, {trades, `SELECT id FROM trades`}, {colonies, `SELECT id FROM colonies`}, {actions, `SELECT id FROM pending_actions`}} {
+		}{{users, `SELECT id FROM users`}, {trades, `SELECT DISTINCT id FROM trade_records`}, {colonies, `SELECT id FROM colonies`}, {actions, `SELECT id FROM pending_actions`}} {
 			ids, err := p.strings(ctx, tx, q.sql)
 			if err != nil {
 				return nil, nil, err
@@ -131,7 +131,8 @@ func (p *pgStore) load(ctx context.Context, tx *sql.Tx, sc Scope, write bool) (*
 			actions.add(ids...)
 		}
 		if sc.TradesForActor > 0 && actor != nil {
-			q, args := visibleTradesSQL(actor, "id", sc.TradesForActor)
+			q, args := visibleTradesSQL(actor, "id")
+			q += fmt.Sprintf(" ORDER BY created_at DESC, id DESC LIMIT %d", sc.TradesForActor)
 			ids, err := p.strings(ctx, tx, q, args...)
 			if err != nil {
 				return nil, nil, err
@@ -158,18 +159,18 @@ func (p *pgStore) load(ctx context.Context, tx *sql.Tx, sc Scope, write bool) (*
 			}
 		}
 		if len(trades) > 0 {
-			rows, err := tx.QueryContext(ctx, `SELECT seller_user_id, buyer_user_id, seller_colony_id, buyer_colony_id FROM trades WHERE id = ANY($1)`, trades.list())
+			rows, err := tx.QueryContext(ctx, `SELECT seller_user_id, buyer_user_id, colony_id FROM trade_records WHERE id = ANY($1)`, trades.list())
 			if err != nil {
 				return nil, nil, err
 			}
 			for rows.Next() {
-				var su, bu, sc2, bc string
-				if err := rows.Scan(&su, &bu, &sc2, &bc); err != nil {
+				var su, bu, owner string
+				if err := rows.Scan(&su, &bu, &owner); err != nil {
 					_ = rows.Close()
 					return nil, nil, err
 				}
 				users.add(su, bu)
-				colonies.add(sc2, bc)
+				colonies.add(owner)
 			}
 			if err := rows.Close(); err != nil {
 				return nil, nil, err
@@ -263,13 +264,13 @@ func (p *pgStore) load(ctx context.Context, tx *sql.Tx, sc Scope, write bool) (*
 		}
 	}
 	if len(trades) > 0 {
-		rows, err := tx.QueryContext(ctx, `SELECT id, doc::text FROM trades WHERE id = ANY($1) ORDER BY id`+lockSuffix, trades.list())
+		rows, err := tx.QueryContext(ctx, `SELECT doc::text FROM trade_records WHERE id = ANY($1) ORDER BY id, colony_id`+lockSuffix, trades.list())
 		if err != nil {
 			return nil, nil, err
 		}
 		for rows.Next() {
-			var id, doc string
-			if err := rows.Scan(&id, &doc); err != nil {
+			var doc string
+			if err := rows.Scan(&doc); err != nil {
 				_ = rows.Close()
 				return nil, nil, err
 			}
@@ -278,8 +279,8 @@ func (p *pgStore) load(ctx context.Context, tx *sql.Tx, sc Scope, write bool) (*
 				_ = rows.Close()
 				return nil, nil, err
 			}
-			st.Trades[id] = &t
-			o.trades[id] = jsonOf(&t)
+			st.AddTrade(&t)
+			o.trades[domain.TradeKey(t.ColonyID, t.ID)] = jsonOf(&t)
 		}
 		if err := rows.Close(); err != nil {
 			return nil, nil, err
@@ -394,6 +395,11 @@ func (p *pgStore) load(ctx context.Context, tx *sql.Tx, sc Scope, write bool) (*
 			return nil, nil, err
 		}
 	}
+	if len(lockedList) > 0 {
+		if err := p.loadHeld(ctx, tx, st, o, lockedList); err != nil {
+			return nil, nil, err
+		}
+	}
 	if len(lockedList) > 0 && (len(sc.EnvelopeIDs) > 0 || all) {
 		q, args := `SELECT colony_id, envelope_id FROM processed_envelopes WHERE colony_id = ANY($1) AND envelope_id = ANY($2)`, []any{lockedList, sc.EnvelopeIDs}
 		if all {
@@ -464,6 +470,29 @@ func (p *pgStore) load(ctx context.Context, tx *sql.Tx, sc Scope, write bool) (*
 		}
 	}
 	return st, o, nil
+}
+
+func (p *pgStore) loadHeld(ctx context.Context, tx *sql.Tx, st *domain.AppState, o *pgOrig, colonyIDs []string) error {
+	rows, err := tx.QueryContext(ctx, `SELECT colony_id, doc::text FROM held_messages WHERE colony_id = ANY($1) ORDER BY ord`, colonyIDs)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var cid, doc string
+		if err := rows.Scan(&cid, &doc); err != nil {
+			return err
+		}
+		var h domain.HeldMessage
+		if err := json.Unmarshal([]byte(doc), &h); err != nil {
+			return err
+		}
+		if col := st.Colonies[cid]; col != nil {
+			col.Held = append(col.Held, &h)
+			o.held[[2]string{cid, h.Envelope.ID}] = jsonOf(&h)
+		}
+	}
+	return rows.Err()
 }
 
 func (p *pgStore) loadBundles(ctx context.Context, tx *sql.Tx, sc Scope, st *domain.AppState) error {
@@ -560,22 +589,13 @@ func (p *pgStore) userByID(ctx context.Context, tx *sql.Tx, id string) (*domain.
 	return &u, nil
 }
 
-// visibleTradesSQL returns a query selecting `col` of trades the actor may see
-// (same rule as tradeVisibleToActor), newest first.
-func visibleTradesSQL(actor *domain.User, col string, limit int) (string, []any) {
-	sel := "SELECT " + col + " FROM trades"
-	order := " ORDER BY created_at DESC, id DESC"
+// visibleTradesSQL limits a query on trade_records to what the actor may see
+// (same rule as tradeVisibleToActor).
+func visibleTradesSQL(actor *domain.User, sel string) (string, []any) {
 	if domain.HasRole(actor, "super_admin") {
-		return sel + order + " LIMIT $1", []any{limit}
+		return "SELECT " + sel + " FROM trade_records", nil
 	}
-	conds := []string{"seller_user_id = $1", "buyer_user_id = $1"}
-	args := []any{actor.ID}
-	if actor.ColonyID != "" {
-		conds = append(conds, "seller_colony_id = $2", "buyer_colony_id = $2")
-		args = append(args, actor.ColonyID)
-	}
-	args = append(args, limit)
-	return sel + " WHERE " + strings.Join(conds, " OR ") + order + fmt.Sprintf(" LIMIT $%d", len(args)), args
+	return "SELECT " + sel + " FROM trade_records WHERE colony_id = $1", []any{actor.ColonyID}
 }
 
 func (p *pgStore) loadCounts(ctx context.Context, tx *sql.Tx, st *domain.AppState, actor *domain.User) error {
@@ -584,10 +604,8 @@ func (p *pgStore) loadCounts(ctx context.Context, tx *sql.Tx, st *domain.AppStat
 		return err
 	}
 	if actor != nil {
-		q, args := visibleTradesSQL(actor, "count(*)", 1<<30)
-		q = strings.Replace(q, " ORDER BY created_at DESC, id DESC", "", 1)
-		q = q[:strings.LastIndex(q, " LIMIT")]
-		if err := tx.QueryRowContext(ctx, q, args[:len(args)-1]...).Scan(&c.VisibleTrades); err != nil {
+		q, args := visibleTradesSQL(actor, "count(DISTINCT id)")
+		if err := tx.QueryRowContext(ctx, q, args...).Scan(&c.VisibleTrades); err != nil {
 			return err
 		}
 	}
@@ -596,7 +614,7 @@ func (p *pgStore) loadCounts(ctx context.Context, tx *sql.Tx, st *domain.AppStat
 		dst map[string]int
 	}{
 		{`SELECT colony_id, count(*) FROM accounts GROUP BY colony_id`, c.AccountsByColony},
-		{`SELECT cid, count(*) FROM (SELECT seller_colony_id AS cid FROM trades UNION ALL SELECT buyer_colony_id FROM trades) x GROUP BY cid`, c.TradesByColony},
+		{`SELECT colony_id, count(*) FROM trade_records GROUP BY colony_id`, c.TradesByColony},
 	} {
 		rows, err := tx.QueryContext(ctx, q.sql)
 		if err != nil {

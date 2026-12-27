@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"strings"
 	"time"
 
 	"interstellar-trade-platform/backend/internal/domain"
@@ -32,13 +31,15 @@ func stateIntegrity(st *domain.AppState) domain.IntegrityReport {
 	r := domain.IntegrityReport{CheckedAt: domain.NowUTC(), Colonies: []domain.ColonyIntegrity{}, Money: &domain.MoneyIntegrity{}}
 	escrow := map[string]int64{}
 	for _, t := range st.Trades {
-		if domain.IsEscrowed(t.Status) {
+		if !t.InEscrow() {
+			continue
+		}
+		escrow[t.ColonyID] += t.Price
+		if o := st.Trade(t.SellerColonyID, t.ID); o == nil || o.Status != domain.StatusCredited {
 			r.Money.Escrow += t.Price
 		}
-		if domain.InBuyerEscrow(t.Status) {
-			escrow[t.BuyerColonyID] += t.Price
-		}
 	}
+	hosted := func(id string) bool { return st.Colonies[id] != nil }
 	for _, id := range sortedKeys(st.Colonies) {
 		c := st.Colonies[id]
 		v := domain.NewLedgerVerifier(id)
@@ -54,7 +55,7 @@ func stateIntegrity(st *domain.AppState) domain.IntegrityReport {
 		ci := v.Finish(c)
 		ci.Books = domain.CheckBooks(c, balances, escrow[id])
 		r.Colonies = append(r.Colonies, ci)
-		r.Money.Minted += c.MintedTotal
+		r.Money.AddColony(c, hosted)
 		r.Money.Balances += balances
 	}
 	r.Money.Check()
@@ -76,21 +77,27 @@ func (p *pgStore) checkIntegrity(ctx context.Context) (domain.IntegrityReport, e
 	if err != nil {
 		return r, err
 	}
-	byStatus, err := p.sums(ctx, tx, `SELECT status || ' ' || buyer_colony_id, sum((doc->>'price')::bigint)::bigint FROM trades WHERE status IN ($1, $2, $3) GROUP BY status, buyer_colony_id`,
-		domain.StatusAcceptancePendingExport, domain.StatusRefundPendingExport, domain.StatusSettlementPendingExport)
+	escrow, err := p.sums(ctx, tx, `SELECT colony_id, sum((doc->>'price')::bigint)::bigint FROM trade_records
+		WHERE status = $1 AND colony_id = buyer_colony_id GROUP BY colony_id`, domain.StatusAccepted)
 	if err != nil {
 		return r, err
 	}
-	escrow := map[string]int64{}
-	for k, v := range byStatus {
-		status, colonyID, _ := strings.Cut(k, " ")
-		if domain.IsEscrowed(status) {
-			r.Money.Escrow += v
-		}
-		if domain.InBuyerEscrow(status) {
-			escrow[colonyID] += v
-		}
+	credited, err := p.sums(ctx, tx, `SELECT b.colony_id, sum((b.doc->>'price')::bigint)::bigint FROM trade_records b
+		JOIN trade_records s ON s.id = b.id AND s.colony_id = b.seller_colony_id AND s.status = $2
+		WHERE b.status = $1 AND b.colony_id = b.buyer_colony_id GROUP BY b.colony_id`, domain.StatusAccepted, domain.StatusCredited)
+	if err != nil {
+		return r, err
 	}
+	for id, v := range escrow {
+		r.Money.Escrow += v - credited[id]
+	}
+	ids, err := p.strings(ctx, tx, `SELECT id FROM colonies`)
+	if err != nil {
+		return r, err
+	}
+	colonies := idSet{}
+	colonies.add(ids...)
+	hosted := func(id string) bool { return colonies[id] }
 	docs, err := p.strings(ctx, tx, `SELECT doc::text FROM colonies ORDER BY id`)
 	if err != nil {
 		return r, err
@@ -107,7 +114,7 @@ func (p *pgStore) checkIntegrity(ctx context.Context) (domain.IntegrityReport, e
 		ci := v.Finish(&c)
 		ci.Books = domain.CheckBooks(&c, balances[c.ID], escrow[c.ID])
 		r.Colonies = append(r.Colonies, ci)
-		r.Money.Minted += c.MintedTotal
+		r.Money.AddColony(&c, hosted)
 	}
 	for _, v := range balances {
 		r.Money.Balances += v

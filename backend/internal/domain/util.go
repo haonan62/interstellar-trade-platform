@@ -99,6 +99,9 @@ func NormalizeRoles(roles []string) []string {
 func SortTrades(trades []TradeView) {
 	sort.Slice(trades, func(i, j int) bool {
 		if trades[i].CreatedAt == trades[j].CreatedAt {
+			if trades[i].ID == trades[j].ID {
+				return trades[i].ColonyID < trades[j].ColonyID
+			}
 			return trades[i].ID > trades[j].ID
 		}
 		return trades[i].CreatedAt > trades[j].CreatedAt

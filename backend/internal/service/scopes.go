@@ -18,15 +18,19 @@ func bundleScope(token string, req ImportBundleRequest) storage.Scope {
 		}
 		sc.EnvelopeIDs = append(sc.EnvelopeIDs, env.ID)
 		var p struct {
-			TradeID      string `json:"trade_id"`
-			SellerUserID string `json:"seller_user_id"`
-			BuyerUserID  string `json:"buyer_user_id"`
+			TradeID       string `json:"trade_id"`
+			SellerUserID  string `json:"seller_user_id"`
+			BuyerUserID   string `json:"buyer_user_id"`
+			BuyerUsername string `json:"buyer_username"`
 		}
 		if json.Unmarshal(env.Payload, &p) == nil {
 			if p.TradeID != "" {
 				sc.Trades = append(sc.Trades, p.TradeID)
 			}
 			sc.Users = append(sc.Users, p.SellerUserID, p.BuyerUserID)
+			if p.BuyerUsername != "" {
+				sc.Usernames = append(sc.Usernames, NormalizeUsername(p.BuyerUsername))
+			}
 		}
 	}
 	return sc

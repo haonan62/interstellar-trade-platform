@@ -1,6 +1,6 @@
 # Separating the colonies (design, partly implemented)
 
-Status: steps 1 and 2 are implemented; the rest is a proposal (2026-12-27). The four decisions at the end need an answer before step 3 starts.
+Status: steps 1 to 3 are implemented; steps 4 and 5 are open (2026-12-27). The four decisions at the end were made on 2026-12-27.
 
 ## Problem
 
@@ -8,11 +8,11 @@ The product promises that colonies share nothing except signed bundles. In the c
 
 | Shared today | Where | Effect |
 |---|---|---|
-| One trade record for both sides | `trades` table, `AppState.Trades` | Accepting, cancelling or expiring on one side is visible on the other at once. A seller's cancel instantly blocks the buyer. |
+| One trade record for both sides (fixed in step 3) | `trades` table, `AppState.Trades` | Accepting, cancelling or expiring on one side is visible on the other at once. A seller's cancel instantly blocks the buyer. |
 | One user table (fixed in step 2) | `importOffer`, `importAcceptance`, `importCancel` | The receiving colony looked up the sender's public key itself; the bundle did not carry it. |
 | Peer's trust list and key (fixed in step 2) | `requireMutualTrust`, `TrustPeer` | A colony read its peer's settings directly. |
 | Peer's books (fixed in step 1) | `importAcceptance` wrote `source.NetObligations` | The seller colony edited the buyer colony's accounts. |
-| Force refund | `applyRefund` | It is safe today only because the shared status stops the seller colony from crediting afterwards. With separate records, the same action would create money. |
+| Force refund (fixed in step 3) | `applyRefund` | It was safe only because the shared status stopped the seller colony from crediting afterwards. With separate records, the same action would have created money unnoticed. |
 
 ## Target
 
@@ -25,18 +25,21 @@ Each colony owns its users, accounts, trades, ledger and queues. A request or an
 Each side has its own record, keyed by `(colony_id, trade_id)`.
 
 ```
-Seller side                                 Buyer side
-offered -> credited                         received -> accepted -> settled
-        -> refund_decided                                        -> refunded
-        -> withdrawn | expired              received -> withdrawn | expired
-withdrawn | expired -> refund_decided
+Seller side                                      Buyer side
+offered -> credited                              received -> accepted -> settled
+        -> refund_decided                                             -> refunded
+        -> withdrawn | expired | rejected        received -> withdrawn | expired
+expired -> credited                              rejected
+withdrawn | expired | rejected -> refund_decided
 ```
 
 - **The seller colony still decides** whether a payment was credited or refunded. The buyer colony never refunds because of a timeout. This is the existing rule.
 - `accepted` means the buyer is debited and the money is in the **buyer colony's** escrow until a settlement or a refund arrives.
-- Cancelling an offer adds a message, `offer_withdrawn`. If the buyer accepted before it arrived, the acceptance reaches a withdrawn offer and the seller colony answers with a refund, as it does now.
-- The check that a closed offer has a recorded debit (`trade.AcceptanceEnvelopeID == ""`) goes away. It reads the shared record; the signed acceptance is the evidence instead.
-- A message about an unknown trade is held for an administrator and retried, instead of failing the whole bundle. Bundles can arrive out of order.
+- Withdrawing an offer sends `offer_withdrawn`. If the buyer accepted before it arrived, the acceptance reaches a withdrawn offer and the seller colony answers with a refund.
+- An offer for someone who is not an active user of the buyer colony is answered with `offer_rejected`; both sides keep a `rejected` record.
+- A signed acceptance or cancel request is the evidence that the buyer was debited. The seller colony always answers it by crediting or refunding, whatever state the offer is in.
+- An acceptance signed before the offer expired is credited even if it arrives later, until the settle-by date in the offer.
+- **Held messages:** a verified message that does not fit the records (unknown trade, or a settlement for a payment that was never made) is held and does not fail the bundle. It is retried when another message about that trade is applied, or by an administrator, who can also discard it. A colony holds at most 500; beyond that, imports that would add one fail.
 
 ## Money
 
@@ -52,8 +55,10 @@ balances + own escrow = minted + claims on peers - obligations to peers
 | Acceptance imported, credited | balance +P, claim +P | |
 | Settlement imported | | escrow -P, obligation +P |
 | Refund imported | | escrow -P, balance +P |
+| Force refund approved | | balance +P, minted +P (escrow unchanged) |
+| Refund imported after a force refund | | escrow -P, minted -P |
 
-The obligation is recorded at the settlement import, by the buyer colony itself. Between two colonies, claims minus obligations equals the settlements still in transit. The integrity check reports this per colony, and the platform-wide total remains only where one server hosts every colony.
+The obligation is recorded at the settlement import, by the buyer colony itself. Between two colonies, claims minus obligations equals the settlements still in transit. The integrity check reports this per colony, and a platform-wide total: balances + escrow = minted + what colonies on other servers owe, where escrow leaves out payments already credited by a seller colony on this server.
 
 ## Messages
 
@@ -65,7 +70,7 @@ The obligation is recorded at the settlement import, by the buyer colony itself.
 
 ## Migration
 
-One transaction, while both sides are still in one database. The integrity check must pass before and after.
+PostgreSQL migration 004, and `books_version` 2 for the state file. One transaction, while both sides are still in one database. Fields that only the other side knew are dropped from each record, a side without a colony on this server gets no record, and an unknown status aborts the upgrade.
 
 | Shared status | Seller record | Buyer record |
 |---|---|---|
@@ -83,20 +88,22 @@ A force-refunded trade needs care: its acceptance may still be waiting for expor
 ## Steps, one pull request each
 
 1. **Local books (done).** Record the obligation at settlement import; check the per-colony equation in the integrity check and the random-operations test.
-2. **Self-contained messages (done).** Carry public keys; set up trust with colony cards. A server can already verify and accept an offer from a colony it does not host. The full trade across servers needs steps 3 and 4.
-3. **Separate trade records.** The two state machines, `offer_withdrawn`, held messages, the migration and the new force refund. This is the largest and riskiest step.
+2. **Self-contained messages (done).** Carry public keys; set up trust with colony cards. A server can already verify and accept an offer from a colony it does not host. A full trade across servers is only proven by the test in step 4.
+3. **Separate trade records (done).** The two state machines, `offer_withdrawn` and `offer_rejected`, held messages, settle-by dates, `username@colony`, the migration and the new force refund.
 4. **Enforce it.** Handlers receive one colony instead of the whole state; add the two-server test. Imports then lock one colony instead of two.
 5. **Confirmed delivery.** Sequence numbers and automatic re-export.
 
 Not included: keys held outside the server, colony key rotation, clearing debts between colonies, and tracking delivery of the asset itself.
 
-## Decisions needed
+## Decisions (made 2026-12-27)
 
-| # | Question | Recommendation | Alternative |
+| # | Question | Decision | Alternative rejected |
 |---|---|---|---|
 | 1 | Does each colony get its own server? | Support both: one server may host several colonies, but the code treats them as strangers. | Require one server per colony: cleaner, but more work to run and to demo. |
-| 2 | What does a force refund do when the seller colony may have credited the payment? | Treat it as new money: count it as a mint against the colony's cap and keep the escrow open. If a refund arrives later, cancel it against that mint. | Remove force refunds. No risk of extra money, but a payment to a dead colony is lost for good. |
+| 2 | What does a force refund do when the seller colony may have credited the payment? | It is new money: it counts as a mint against the colony's cap and the escrow stays open. If a refund arrives later, it cancels that mint. | Remove force refunds. No risk of extra money, but a payment to a dead colony is lost for good. |
 | 3 | What happens to an acceptance signed in time that arrives after the offer expired? | Credit it, up to a settle-by date in the offer (default 30 days), otherwise refund it. Light delay should not void a timely acceptance. | Always refund after expiry. Simpler, but distant colonies could rarely trade. |
 | 4 | How does a seller find a buyer in another colony? | Type an address, `username@colony`. The buyer's colony answers an unknown name with a rejection. | Colonies publish user directories to each other. Easier to use, but exposes every username. |
 
 One limit remains in all variants: the acceptance time is stated by the buyer's colony, so a dishonest colony could backdate it. The settle-by date limits the damage; trust between colonies covers the rest.
+
+An address reveals one thing: a trusted colony can test whether a username exists, because unknown names are rejected.
