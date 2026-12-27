@@ -3,8 +3,10 @@ package service
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"interstellar-trade-platform/backend/internal/domain"
 	"interstellar-trade-platform/backend/internal/storage"
@@ -16,12 +18,22 @@ const (
 	MaxOfferTTL     = 90 * 24 * time.Hour
 	// PendingActionTTL is how long a dual-control proposal stays approvable.
 	PendingActionTTL = 72 * time.Hour
+	// MaxAssetLen (characters) keeps one offer from filling a relay bundle.
+	MaxAssetLen = 200
+	// MaxBundleBytes bounds an exported bundle. It is half the import body
+	// limit, which leaves room for clients that re-indent the JSON.
+	MaxBundleBytes = 4 << 20
+	// bundleListLimit is how many recent exports are listed for re-download.
+	bundleListLimit = 50
 )
 
 func (s *Service) CreateOffer(token string, req CreateOfferRequest) (domain.TradeView, error) {
 	asset := strings.TrimSpace(req.Asset)
 	if asset == "" || !domain.ValidAmount(req.Price) {
 		return domain.TradeView{}, domain.BadRequest("asset and a positive price within limits are required")
+	}
+	if utf8.RuneCountInString(asset) > MaxAssetLen {
+		return domain.TradeView{}, domain.BadRequest(fmt.Sprintf("asset must be at most %d characters", MaxAssetLen))
 	}
 	ttl := DefaultOfferTTL
 	if req.TTLSeconds != 0 {
@@ -57,6 +69,9 @@ func (s *Service) CreateOffer(token string, req CreateOfferRequest) (domain.Trad
 		sellerColony, buyerColony := state.Colonies[seller.ColonyID], state.Colonies[buyer.ColonyID]
 		if sellerColony == nil || buyerColony == nil {
 			return domain.TradeView{}, domain.NotFound("seller or buyer colony not found")
+		}
+		if err := requireMutualTrust(sellerColony, buyerColony); err != nil {
+			return domain.TradeView{}, err
 		}
 		tradeID, err := domain.NewID("trd")
 		if err != nil {
@@ -119,6 +134,14 @@ func (s *Service) AcceptTrade(token, tradeID string) (domain.TradeView, error) {
 		if buyerColony == nil {
 			return domain.TradeView{}, domain.NotFound("buyer colony not found")
 		}
+		sellerColony := state.Colonies[trade.SellerColonyID]
+		if sellerColony == nil {
+			return domain.TradeView{}, domain.NotFound("seller colony not found")
+		}
+		// Checked again here: offers made before the check existed may still be open.
+		if err := requireMutualTrust(sellerColony, buyerColony); err != nil {
+			return domain.TradeView{}, err
+		}
 		acc := buyerColony.Accounts[buyer.ID]
 		if acc == nil {
 			return domain.TradeView{}, domain.NotFound("buyer account not found")
@@ -158,44 +181,102 @@ func (s *Service) AcceptTrade(token, tradeID string) (domain.TradeView, error) {
 	})
 }
 
-func (s *Service) ExportBundle(token string, req ExportBundleRequest) (domain.Bundle, error) {
+func (s *Service) ExportBundle(token string, req ExportBundleRequest) (ExportBundleResult, error) {
 	if req.ColonyID == "" || req.ToColonyID == "" {
-		return domain.Bundle{}, domain.BadRequest("colony_id and to_colony_id are required")
+		return ExportBundleResult{}, domain.BadRequest("colony_id and to_colony_id are required")
 	}
-	return storage.StoreUpdateScoped(s.store, storage.Scope{Tokens: []string{token}, Colonies: []string{req.ColonyID, req.ToColonyID}}, func(state *domain.AppState) (domain.Bundle, error) {
+	return storage.StoreUpdateScoped(s.store, storage.Scope{Tokens: []string{token}, Colonies: []string{req.ColonyID, req.ToColonyID}}, func(state *domain.AppState) (ExportBundleResult, error) {
 		actor, err := actorFromToken(state, token)
 		if err != nil {
-			return domain.Bundle{}, err
+			return ExportBundleResult{}, err
 		}
 		if !canRelay(actor, req.ColonyID) {
-			return domain.Bundle{}, domain.Forbidden("not allowed to export for this colony")
+			return ExportBundleResult{}, domain.Forbidden("not allowed to export for this colony")
 		}
 		colony := state.Colonies[req.ColonyID]
 		if colony == nil {
-			return domain.Bundle{}, domain.NotFound("colony not found")
+			return ExportBundleResult{}, domain.NotFound("colony not found")
 		}
 		if _, ok := state.Colonies[req.ToColonyID]; !ok {
-			return domain.Bundle{}, domain.NotFound("destination colony not found")
+			return ExportBundleResult{}, domain.NotFound("destination colony not found")
 		}
 		messages, remaining := []*domain.Envelope{}, []*domain.Envelope{}
+		size, left := 0, 0
 		for _, env := range colony.Outbox {
-			if env.ToColonyID == req.ToColonyID {
-				messages = append(messages, env)
-			} else {
+			if env.ToColonyID != req.ToColonyID {
 				remaining = append(remaining, env)
+				continue
 			}
+			n := len(domain.MustJSON(env))
+			// Once one message does not fit, later ones wait too: order matters.
+			// A first message is always taken so the queue cannot stall.
+			if left > 0 || (len(messages) > 0 && size+n > MaxBundleBytes) {
+				remaining = append(remaining, env)
+				left++
+				continue
+			}
+			messages = append(messages, env)
+			size += n
 		}
 		colony.Outbox = remaining
 		bundleID, err := domain.NewID("bdl")
 		if err != nil {
-			return domain.Bundle{}, domain.InternalErr(err.Error())
+			return ExportBundleResult{}, domain.InternalErr(err.Error())
 		}
 		bundle := domain.Bundle{ID: bundleID, FromColonyID: req.ColonyID, ToColonyID: req.ToColonyID, ExportedAt: domain.NowUTC(), Messages: messages}
 		state.Bundles[bundle.ID] = &bundle
-		if err := appendLedger(colony, "bundle_exported", actor.ID, map[string]any{"bundle_id": bundle.ID, "to_colony_id": req.ToColonyID, "message_count": len(messages)}); err != nil {
-			return domain.Bundle{}, domain.InternalErr(err.Error())
+		if err := appendLedger(colony, "bundle_exported", actor.ID, map[string]any{"bundle_id": bundle.ID, "to_colony_id": req.ToColonyID, "message_count": len(messages), "remaining": left}); err != nil {
+			return ExportBundleResult{}, domain.InternalErr(err.Error())
 		}
-		return bundle, nil
+		return ExportBundleResult{Bundle: bundle, Remaining: left}, nil
+	})
+}
+
+// ListExportedBundles lists a colony's recent non-empty exports, newest first.
+func (s *Service) ListExportedBundles(token, colonyID string) ([]domain.BundleSummary, error) {
+	if colonyID == "" {
+		return nil, domain.BadRequest("colony_id is required")
+	}
+	return storage.StoreReadScoped(s.store, storage.Scope{Tokens: []string{token}, BundlesFrom: &storage.BundleQuery{FromColonyID: colonyID, Limit: bundleListLimit}}, func(state *domain.AppState) ([]domain.BundleSummary, error) {
+		actor, err := actorFromToken(state, token)
+		if err != nil {
+			return nil, err
+		}
+		if !canRelay(actor, colonyID) {
+			return nil, domain.Forbidden("not allowed to export for this colony")
+		}
+		out := append([]domain.BundleSummary{}, state.BundleSummaries...)
+		for _, b := range state.Bundles { // file store; empty for PostgreSQL
+			if b.FromColonyID == colonyID && len(b.Messages) > 0 {
+				out = append(out, domain.BundleSummary{ID: b.ID, FromColonyID: b.FromColonyID, ToColonyID: b.ToColonyID, ExportedAt: b.ExportedAt, MessageCount: len(b.Messages)})
+			}
+		}
+		sort.Slice(out, func(i, j int) bool {
+			return out[i].ExportedAt > out[j].ExportedAt || (out[i].ExportedAt == out[j].ExportedAt && out[i].ID > out[j].ID)
+		})
+		if len(out) > bundleListLimit {
+			out = out[:bundleListLimit]
+		}
+		return out, nil
+	})
+}
+
+// GetExportedBundle returns an earlier export again, for when the file was lost
+// in transit. Delivering a bundle twice is safe: imports are idempotent.
+func (s *Service) GetExportedBundle(token, bundleID string) (domain.Bundle, error) {
+	return storage.StoreReadScoped(s.store, storage.Scope{Tokens: []string{token}, Bundles: []string{bundleID}}, func(state *domain.AppState) (domain.Bundle, error) {
+		actor, err := actorFromToken(state, token)
+		if err != nil {
+			return domain.Bundle{}, err
+		}
+		b := state.Bundles[bundleID]
+		if b == nil {
+			return domain.Bundle{}, domain.NotFound("bundle not found")
+		}
+		if !canRelay(actor, b.FromColonyID) {
+			return domain.Bundle{}, domain.Forbidden("not allowed to export for this colony")
+		}
+		return *b, nil
 	})
 }
 
@@ -259,7 +340,8 @@ func (s *Service) ImportBundle(token string, req ImportBundleRequest) (ImportBun
 			}
 		}
 		result.GeneratedOutbox = len(target.Outbox) - generatedBefore
-		state.Bundles[req.Bundle.ID] = &req.Bundle
+		// The bundle itself is not stored: its ID is chosen by the caller, and
+		// stored bundles are what the source colony re-downloads.
 		if err := appendLedger(target, "bundle_imported", actor.ID, map[string]any{"bundle_id": req.Bundle.ID, "from_colony_id": source.ID, "imported_count": result.ImportedCount, "skipped_duplicates": result.SkippedDuplicates}); err != nil {
 			return ImportBundleResult{}, domain.InternalErr(err.Error())
 		}

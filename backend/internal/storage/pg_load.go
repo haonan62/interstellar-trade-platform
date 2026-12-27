@@ -139,19 +139,19 @@ func (p *pgStore) load(ctx context.Context, tx *sql.Tx, sc Scope, write bool) (*
 			trades.add(ids...)
 		}
 		if len(actions) > 0 {
-			rows, err := tx.QueryContext(ctx, `SELECT colony_id, trade_id, user_id FROM pending_actions WHERE id = ANY($1)`, actions.list())
+			rows, err := tx.QueryContext(ctx, `SELECT colony_id, trade_id, user_id, COALESCE(doc->>'proposed_by', '') FROM pending_actions WHERE id = ANY($1)`, actions.list())
 			if err != nil {
 				return nil, nil, err
 			}
 			for rows.Next() {
-				var c, t, u string
-				if err := rows.Scan(&c, &t, &u); err != nil {
+				var c, t, u, proposer string
+				if err := rows.Scan(&c, &t, &u, &proposer); err != nil {
 					_ = rows.Close()
 					return nil, nil, err
 				}
 				colonies.add(c)
 				trades.add(t)
-				users.add(u)
+				users.add(u, proposer)
 			}
 			if err := rows.Close(); err != nil {
 				return nil, nil, err
@@ -450,6 +450,9 @@ func (p *pgStore) load(ctx context.Context, tx *sql.Tx, sc Scope, write bool) (*
 			}
 		}
 	}
+	if err := p.loadBundles(ctx, tx, sc, st); err != nil {
+		return nil, nil, err
+	}
 	if sc.Counts {
 		if err := p.loadCounts(ctx, tx, st, actor); err != nil {
 			return nil, nil, err
@@ -461,6 +464,43 @@ func (p *pgStore) load(ctx context.Context, tx *sql.Tx, sc Scope, write bool) (*
 		}
 	}
 	return st, o, nil
+}
+
+func (p *pgStore) loadBundles(ctx context.Context, tx *sql.Tx, sc Scope, st *domain.AppState) error {
+	if len(sc.Bundles) > 0 {
+		docs, err := p.strings(ctx, tx, `SELECT doc::text FROM bundles WHERE id = ANY($1)`, sc.Bundles)
+		if err != nil {
+			return err
+		}
+		for _, doc := range docs {
+			var b domain.Bundle
+			if err := json.Unmarshal([]byte(doc), &b); err != nil {
+				return err
+			}
+			st.Bundles[b.ID] = &b
+		}
+	}
+	if sc.BundlesFrom == nil {
+		return nil
+	}
+	// The CASE guards json_array_length against a stored "messages": null.
+	rows, err := tx.QueryContext(ctx, `SELECT id, to_colony_id, exported_at, n FROM (
+		SELECT id, doc->>'to_colony_id' AS to_colony_id, doc->>'exported_at' AS exported_at,
+		       CASE WHEN json_typeof(doc->'messages') = 'array' THEN json_array_length(doc->'messages') ELSE 0 END AS n
+		FROM bundles WHERE doc->>'from_colony_id' = $1) b
+		WHERE n > 0 ORDER BY exported_at DESC, id DESC LIMIT $2`, sc.BundlesFrom.FromColonyID, sc.BundlesFrom.Limit)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		b := domain.BundleSummary{FromColonyID: sc.BundlesFrom.FromColonyID}
+		if err := rows.Scan(&b.ID, &b.ToColonyID, &b.ExportedAt, &b.MessageCount); err != nil {
+			return err
+		}
+		st.BundleSummaries = append(st.BundleSummaries, b)
+	}
+	return rows.Err()
 }
 
 func (p *pgStore) scanColonies(rows *sql.Rows, st *domain.AppState, o *pgOrig, lock bool) error {

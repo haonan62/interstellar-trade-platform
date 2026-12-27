@@ -55,7 +55,7 @@ export async function request(path, { method = 'GET', body, headers: extra, sign
     listeners.forEach((l) => l(error))
     throw error
   }
-  return { status: res.status, data }
+  return { status: res.status, data, headers: res.headers }
 }
 
 // json is request() for callers that only need the body.

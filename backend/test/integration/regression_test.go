@@ -2,7 +2,6 @@ package integration
 
 import (
 	"os"
-	"sync"
 	"testing"
 	"time"
 
@@ -131,37 +130,8 @@ func TestIssue2_SettlementCannotCompleteTradeFromAnyState(t *testing.T) {
 
 // ---------------------------------------------------------------- Issue 3
 
-func TestIssue3_LoginHashingDoesNotBlockReads(t *testing.T) {
-	f := newFixture(t)
-	var wg sync.WaitGroup
-	start := make(chan struct{})
-	for i := 0; i < 6; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			<-start
-			_, _ = f.svc.Login(service.LoginRequest{Username: "seller", Password: "password-seller"})
-		}()
-	}
-	close(start)
-	var worst time.Duration
-	deadline := time.Now().Add(1500 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		t0 := time.Now()
-		if _, err := f.svc.Me(f.admin); err != nil {
-			t.Fatal(err)
-		}
-		if d := time.Since(t0); d > worst {
-			worst = d
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
-	wg.Wait()
-	const limit = 80 * time.Millisecond
-	if worst > limit {
-		t.Errorf("a read waited %v behind concurrent logins (limit %v)", worst, limit)
-	}
-}
+// Issue 3 (login hashing must not hold the store lock) is covered by
+// TestOneLoginDoesNotHoldTheStoreLock, which does not depend on timing.
 
 func TestIssue3_ExpiredSessionsArePruned(t *testing.T) {
 	f := newFixture(t)

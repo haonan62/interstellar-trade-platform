@@ -180,8 +180,8 @@ func TestGracefulShutdownDrainsInFlightRequests(t *testing.T) {
 	}
 	cancel() // SIGTERM equivalent while the request is in flight
 	select {
-	case <-served:
-		t.Fatal("server exited before the in-flight request finished")
+	case err := <-served:
+		t.Fatalf("server exited before the in-flight request finished (err=%v)", err)
 	case <-time.After(200 * time.Millisecond):
 	}
 	if c, err := net.DialTimeout("tcp", ln.Addr().String(), 300*time.Millisecond); err == nil {
@@ -245,9 +245,9 @@ func TestLedgerPagination(t *testing.T) {
 }
 
 func TestOneLoginDoesNotHoldTheStoreLock(t *testing.T) {
-	// Deterministic counterpart of the timing test: while a login is verifying
-	// (hashing), a write must be able to proceed. We hold hashSem permits so
-	// every Login blocks inside hashing, then check a write still completes.
+	// While a login is verifying (hashing), reads and writes must be able to
+	// proceed. We hold every hashSem permit so the login blocks inside hashing,
+	// then check that a read and a write still complete.
 	f := newFixture(t)
 	for i := 0; i < cap(domain.HashSem); i++ {
 		domain.HashSem <- struct{}{}
@@ -260,7 +260,10 @@ func TestOneLoginDoesNotHoldTheStoreLock(t *testing.T) {
 	time.Sleep(50 * time.Millisecond) // login is now parked in verifyPassword
 	wrote := make(chan error, 1)
 	go func() {
-		_, err := f.svc.Mint(f.admin, service.MintRequest{ColonyID: f.mars, UserID: f.buyer, Amount: 1})
+		_, err := f.svc.Me(f.admin)
+		if err == nil {
+			_, err = f.svc.Mint(f.admin, service.MintRequest{ColonyID: f.mars, UserID: f.buyer, Amount: 1})
+		}
 		wrote <- err
 	}()
 	select {
@@ -269,7 +272,7 @@ func TestOneLoginDoesNotHoldTheStoreLock(t *testing.T) {
 			t.Fatal(err)
 		}
 	case <-time.After(3 * time.Second):
-		t.Fatalf("write blocked while a login was hashing (%d permits held)", cap(domain.HashSem))
+		t.Fatalf("store blocked while a login was hashing (%d permits held)", cap(domain.HashSem))
 	}
 	for i := 0; i < cap(domain.HashSem); i++ {
 		<-domain.HashSem

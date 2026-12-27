@@ -86,7 +86,7 @@ export default function CreateOfferDialog({ open, onClose }) {
         ))}
       </TextField>
       {sameColony && <Alert severity="info">Buyer and seller are in the same colony.</Alert>}
-      <TextField label="Asset" value={form.asset} onChange={set('asset')} placeholder="e.g. habitat-design-v2" />
+      <TextField label="Asset" value={form.asset} onChange={set('asset')} placeholder="e.g. habitat-design-v2" slotProps={{ htmlInput: { maxLength: 200 } }} />
       <TextField
         label="Price"
         type="number"

@@ -1,16 +1,17 @@
 import { useRef, useState } from 'react'
-import { Alert, Box, Button, Card, CardContent, CardHeader, Divider, Grid, MenuItem, Stack, TextField, Typography } from '@mui/material'
+import { Alert, Box, Button, Card, CardContent, CardHeader, Divider, Grid, List, ListItem, ListItemText, MenuItem, Stack, TextField, Typography } from '@mui/material'
 import FileDownloadOutlined from '@mui/icons-material/FileDownloadOutlined'
 import FileUploadOutlined from '@mui/icons-material/FileUploadOutlined'
 import ContentCopyOutlined from '@mui/icons-material/ContentCopyOutlined'
 import { api } from '../../api/endpoints'
-import { useAction, useColonies } from '../../api/queries'
+import { useAction, useColonies, useExportedBundles } from '../../api/queries'
 import { useSession } from '../../auth/SessionProvider'
 import { canManageColony, hasRole } from '../../auth/permissions'
 import PageHeader from '../../components/PageHeader'
 import { LoadingButton } from '../../components/LoadingButton'
 import { useNotify } from '../../components/Notifications'
 import { fontMono } from '../../app/theme'
+import { formatDateTime } from '../../lib/format'
 
 const MAX_BUNDLE_BYTES = 8 << 20 // server limit for /relay/import
 
@@ -41,24 +42,70 @@ function JsonBox({ slotProps, ...props }) {
   )
 }
 
+function downloadBundle(bundle) {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' }))
+  const a = Object.assign(document.createElement('a'), { href: url, download: `${bundle.id || 'bundle'}.json` })
+  a.click()
+  URL.revokeObjectURL(url)
+}
+
+// Earlier exports, so a bundle lost on the way can be sent again.
+function RecentExports({ colonyId, colonies }) {
+  const exports = useExportedBundles(colonyId)
+  const notify = useNotify()
+  const [busy, setBusy] = useState('')
+  const name = (cid) => colonies.find((c) => c.id === cid)?.name ?? cid
+  const again = async (bundleId) => {
+    setBusy(bundleId)
+    try {
+      downloadBundle(await api.exportedBundle(bundleId))
+    } catch (err) {
+      notify.error(err.message)
+    } finally {
+      setBusy('')
+    }
+  }
+  if (exports.error) return <Alert severity="error">{exports.error.message}</Alert>
+  if (!exports.data?.length) return null
+  return (
+    <Box>
+      <Typography variant="subtitle2">Recent exports</Typography>
+      <Typography variant="body2" color="text.secondary">
+        If a bundle was lost, download it again. Importing the same bundle twice is safe.
+      </Typography>
+      <List dense disablePadding sx={{ maxHeight: 240, overflowY: 'auto' }}>
+        {exports.data.map((b) => (
+          <ListItem
+            key={b.id}
+            disableGutters
+            secondaryAction={
+              <Button size="small" disabled={busy === b.id} startIcon={<FileDownloadOutlined />} onClick={() => again(b.id)}>
+                Download
+              </Button>
+            }
+          >
+            <ListItemText primary={`To ${name(b.to_colony_id)}: ${b.message_count} message(s)`} secondary={formatDateTime(b.exported_at)} />
+          </ListItem>
+        ))}
+      </List>
+    </Box>
+  )
+}
+
 function ExportCard({ colonies, sources }) {
   const notify = useNotify()
   const [from, setFrom] = useState(sources.length === 1 ? sources[0].id : '')
   const [to, setTo] = useState('')
   const [bundle, setBundle] = useState(null)
+  const [remaining, setRemaining] = useState(0)
   const exp = useAction(() => api.exportBundle({ colony_id: from, to_colony_id: to }), {
-    onSuccess: (b) => {
+    onSuccess: ({ bundle: b, remaining: left }) => {
       setBundle(b)
+      setRemaining(left)
       notify.success(`Exported ${b?.messages?.length ?? 0} message(s).`)
     },
   })
   const text = bundle ? JSON.stringify(bundle, null, 2) : ''
-  const download = () => {
-    const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }))
-    const a = Object.assign(document.createElement('a'), { href: url, download: `${bundle.id || 'bundle'}.json` })
-    a.click()
-    URL.revokeObjectURL(url)
-  }
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(text)
@@ -86,9 +133,14 @@ function ExportCard({ colonies, sources }) {
               <Typography variant="body2" color="text.secondary">
                 {bundle.messages?.length ?? 0} message(s). Carry this file to the destination colony and import it there.
               </Typography>
+              {remaining > 0 && (
+                <Alert severity="warning">
+                  {remaining} more message(s) did not fit in this bundle. Save it, then generate another; import them in order.
+                </Alert>
+              )}
               <JsonBox value={text} slotProps={{ input: { readOnly: true } }} />
               <Stack direction="row" spacing={1}>
-                <Button variant="outlined" startIcon={<FileDownloadOutlined />} onClick={download}>
+                <Button variant="outlined" startIcon={<FileDownloadOutlined />} onClick={() => downloadBundle(bundle)}>
                   Download
                 </Button>
                 <Button variant="outlined" startIcon={<ContentCopyOutlined />} onClick={copy}>
@@ -97,6 +149,7 @@ function ExportCard({ colonies, sources }) {
               </Stack>
             </>
           )}
+          <RecentExports colonyId={from} colonies={colonies} />
         </Stack>
       </CardContent>
     </Card>

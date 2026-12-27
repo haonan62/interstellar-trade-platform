@@ -77,7 +77,7 @@ func (f *fixture) export(t *testing.T, from, to string) domain.Bundle {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return deepCopy(t, b)
+	return deepCopy(t, b.Bundle)
 }
 
 func (f *fixture) importInto(colony string, b domain.Bundle) (service.ImportBundleResult, error) {

@@ -29,6 +29,13 @@ Compatibility notes
 - Force refund is unsafe if the seller colony really credited; hence always dual-controlled and documented as requiring out-of-band confirmation.
 - Time: expiry uses the buyer-attested, signed acceptance time, so light delay does not make a timely acceptance late; it does trust the buyer colony's clock (Phase 2 replaces wall-clock ordering).
 
+## Protocol fixes (2026-12-27)
+
+- **Lost bundles**: export still empties the outbox, but the stored bundle can be listed and downloaded again (`GET /relay/bundles?colony_id=`, `GET /relay/bundles/{id}`; relay rights on the source colony). Imports are idempotent, so sending it twice is safe. There is no acknowledgement message yet: an operator has to notice the loss. Imports no longer write to the bundle store, so nobody can replace or plant an export.
+- **Bundle size**: an export stops at 4 MiB (half the import limit) and reports what is left in `X-Outbox-Remaining`; messages keep their order. Assets are limited to 200 characters and display names to 100.
+- **Mutual trust**: creating and accepting an offer both return 409 unless each colony trusts the other. Previously a buyer could be debited with no way to settle or refund.
+- **Dual control**: where a colony requires it, only a super_admin can create, promote, reactivate or reset a colony_admin. Where it does not, a force refund needs a super_admin as proposer or approver. Admin accounts created before dual control was switched on are not re-checked: review them when enabling it.
+
 ## Original proposal (kept for reference)
 
 ### A. Expiry, cancel, refund (two-generals tradeoff)
