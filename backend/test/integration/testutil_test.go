@@ -120,7 +120,7 @@ func (f *fixture) offerRequest(price int64) service.CreateOfferRequest {
 func (f *fixture) accept(t *testing.T, tradeID string) {
 	t.Helper()
 	mars := f.at(f.mars)
-	if _, err := mars.svc.AcceptTrade(mars.admin, tradeID); err != nil {
+	if _, err := mars.svc.AcceptTrade(mars.admin, tradeID, nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -200,14 +200,14 @@ func (f *fixture) editRecord(t *testing.T, colony, tradeID string, edit func(*do
 // withdraw is the seller's cancel, requestCancel the buyer's.
 func (f *fixture) withdraw(t *testing.T, tradeID string) {
 	t.Helper()
-	if _, err := f.svc.CancelTrade(f.admin, tradeID, f.earth); err != nil {
+	if _, err := f.svc.CancelTrade(f.admin, tradeID, f.earth, nil); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func (f *fixture) requestCancel(t *testing.T, tradeID string) {
 	t.Helper()
-	if _, err := f.at(f.mars).svc.CancelTrade(f.at(f.mars).admin, tradeID, f.mars); err != nil {
+	if _, err := f.at(f.mars).svc.CancelTrade(f.at(f.mars).admin, tradeID, f.mars, nil); err != nil {
 		t.Fatal(err)
 	}
 }

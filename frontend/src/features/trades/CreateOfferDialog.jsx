@@ -1,12 +1,12 @@
 import { useState } from 'react'
 import { InputAdornment, MenuItem, TextField } from '@mui/material'
-import { api } from '../../api/endpoints'
 import { useAction, useDirectory } from '../../api/queries'
 import { useSession } from '../../auth/SessionProvider'
 import { isSuperAdmin } from '../../auth/permissions'
 import FormDialog from '../../components/FormDialog'
 import { useNotify } from '../../components/Notifications'
 import { peerName } from '../../lib/card'
+import { createOffer } from './signedActions'
 
 const TTL_OPTIONS = [
   { label: 'Default (7 days)', value: 0 },
@@ -31,15 +31,19 @@ export default function CreateOfferDialog({ open, onClose }) {
   const [form, setForm] = useState(initial)
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value })
 
-  // Only a super admin may create an offer on someone else's behalf.
+  // Only a super admin may create an offer on someone else's behalf, and only
+  // while that user has no device of their own to sign with.
   const sellers = isSuperAdmin(user)
-    ? dir.users.filter((u) => u.colony_id && u.active !== false)
+    ? dir.users.filter((u) => u.colony_id && u.active !== false && (!u.signs_on_device || u.id === user.id))
     : dir.users.filter((u) => u.id === user?.id)
   const seller = dir.userById[form.seller_user_id]
   const colony = dir.colonyById[seller?.colony_id]
-  const peers = Object.keys(colony?.trusted_colonies ?? {})
-    .filter((p) => p !== colony.id) // a colony lists itself too
-    .map((p) => peerName(colony, p, dir.colonies))
+  const peerNames = Object.fromEntries(
+    Object.keys(colony?.trusted_colonies ?? {})
+      .filter((p) => p !== colony.id) // a colony lists itself too
+      .map((p) => [p, peerName(colony, p, dir.colonies)]),
+  )
+  const peers = Object.values(peerNames)
   const label = (u) => `${u.display_name || u.username} · ${dir.colonyName(u.colony_id)}`
 
   const create = useAction(
@@ -52,7 +56,7 @@ export default function CreateOfferDialog({ open, onClose }) {
       }
       if (form.ttl_seconds) body.ttl_seconds = Number(form.ttl_seconds)
       if (form.settle_within_seconds) body.settle_within_seconds = Number(form.settle_within_seconds)
-      return api.createOffer(body)
+      return createOffer(user, body, peerNames)
     },
     {
       onSuccess: () => {
@@ -74,7 +78,7 @@ export default function CreateOfferDialog({ open, onClose }) {
         onClose()
       }}
       title="New trade offer"
-      description="The seller signs the offer; the buyer's funds move into escrow when they accept."
+      description={`${user?.signs_on_device ? 'You sign the offer with the key in this browser' : 'The seller signs the offer'}; the buyer's funds move into escrow when they accept.`}
       submitLabel="Create offer"
       onSubmit={() => create.mutate()}
       pending={create.isPending}

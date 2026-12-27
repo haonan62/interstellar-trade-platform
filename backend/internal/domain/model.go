@@ -110,6 +110,10 @@ type User struct {
 	ResetTokenHash    string `json:"reset_token_hash,omitempty"`   // sha256 of the one-time reset secret
 	ResetExpiresAt    string `json:"reset_expires_at,omitempty"`
 	PasswordChangedAt string `json:"password_changed_at,omitempty"`
+
+	// Devices hold the keys the user signs with. While there never was one, the
+	// server signs with PrivateKey.
+	Devices []*Device `json:"devices,omitempty"`
 }
 
 type Session struct {
@@ -424,6 +428,8 @@ type UserView struct {
 	CreatedAt   string   `json:"created_at"`
 	Active      bool     `json:"active"`
 	MFAEnabled  bool     `json:"mfa_enabled,omitempty"`
+	// SignsOnDevice: the server no longer signs for this user.
+	SignsOnDevice bool `json:"signs_on_device,omitempty"`
 }
 
 type ColonyView struct {
@@ -479,6 +485,9 @@ type TradeView struct {
 	RefundedAt           string `json:"refunded_at,omitempty"`
 	ForceRefundedAt      string `json:"force_refunded_at,omitempty"`
 	Reason               string `json:"reason,omitempty"`
+	// What the users signed; only when a single trade is requested.
+	SignedOffer      *SignedText `json:"signed_offer,omitempty"`
+	SignedAcceptance *SignedText `json:"signed_acceptance,omitempty"`
 }
 
 type AuthResponse struct {

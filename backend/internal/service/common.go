@@ -70,6 +70,10 @@ type CreateOfferRequest struct {
 	// SettleWithinSeconds overrides how long after the offer's expiry a timely
 	// acceptance is still credited (default 30 days).
 	SettleWithinSeconds int64 `json:"settle_within_seconds,omitempty"`
+
+	// Signed is the offer signed on the seller's device. It replaces all of the
+	// fields above. DraftOffer returns the text for them.
+	Signed *domain.SignedText `json:"signed,omitempty"`
 }
 type ExportBundleRequest struct {
 	ColonyID   string `json:"colony_id"`
@@ -142,9 +146,9 @@ func peerKey(c *domain.Colony, peerID string) (key string, trusted bool) {
 // for the user's key by signing the message that carries it, so this proves
 // nothing beyond the colony's own signature; it does catch mistakes and keeps
 // evidence. A signed text is checked as it is; older messages have a signature
-// over JSON that is rebuilt from the payload (signable). Messages from before keys were included therefore pass on the
-// colony's signature, which the caller has checked: a buyer may already have
-// been debited for one.
+// over JSON that is rebuilt from the payload (signable). Messages from before keys
+// were included pass on the colony's signature, which the caller has checked: a
+// buyer may already have been debited for one.
 func verifyPeerUser(state *domain.AppState, userID, peerID string, signed *domain.SignedText, keyInMessage string, signable any, signature string) error {
 	if userID == "" {
 		return domain.BadRequest("message does not name the user")

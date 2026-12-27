@@ -16,6 +16,11 @@ export const api = {
   enrollMFA: () => post('/api/v1/auth/mfa/enroll'),
   confirmMFA: (code) => post('/api/v1/auth/mfa/confirm', { code }),
 
+  // signing devices
+  devices: () => json('/api/v1/auth/devices'),
+  registerDevice: (body) => post('/api/v1/auth/devices', body),
+  revokeDevice: (deviceId) => post(`/api/v1/auth/devices/${id(deviceId)}/revoke`),
+
   // overview
   dashboard: () => json('/api/v1/dashboard'),
 
@@ -43,10 +48,16 @@ export const api = {
 
   // trades
   trades: () => json('/api/v1/trades'),
+  // includes what the users signed
+  trade: (tradeId, colonyId) => json(`/api/v1/trades/${id(tradeId)}?${new URLSearchParams({ colony_id: colonyId })}`),
+  // A draft is the text to sign. The action then takes { signed } as its body.
+  draftOffer: (body) => post('/api/v1/trades/offers/draft', body),
+  draftAcceptance: (tradeId) => post(`/api/v1/trades/${id(tradeId)}/accept/draft`),
+  draftCancel: (tradeId, colonyId) => post(`/api/v1/trades/${id(tradeId)}/cancel/draft?${new URLSearchParams({ colony_id: colonyId })}`),
   createOffer: (body) => post('/api/v1/trades/offers', body),
-  acceptTrade: (tradeId) => post(`/api/v1/trades/${id(tradeId)}/accept`),
+  acceptTrade: (tradeId, body) => post(`/api/v1/trades/${id(tradeId)}/accept`, body),
   // colonyId: whose record; the seller colony withdraws, the buyer colony asks for a refund
-  cancelTrade: (tradeId, colonyId) => post(`/api/v1/trades/${id(tradeId)}/cancel?${new URLSearchParams({ colony_id: colonyId })}`),
+  cancelTrade: (tradeId, colonyId, body) => post(`/api/v1/trades/${id(tradeId)}/cancel?${new URLSearchParams({ colony_id: colonyId })}`, body),
   forceRefund: (tradeId) => post(`/api/v1/trades/${id(tradeId)}/force-refund`),
 
   // approvals (dual control)

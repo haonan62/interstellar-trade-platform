@@ -25,7 +25,7 @@ func TestExpiredOfferCannotBeAcceptedAndIsSwept(t *testing.T) {
 		t.Fatal(err)
 	}
 	advance(2 * time.Minute)
-	if _, err := f.svc.AcceptTrade(f.admin, tr.ID); err == nil {
+	if _, err := f.svc.AcceptTrade(f.admin, tr.ID, nil); err == nil {
 		t.Fatal("accepted an expired offer")
 	}
 	if got := f.balance(t, f.mars, f.buyer); got != 1000 {
@@ -58,7 +58,7 @@ func TestSweepNeverTouchesEscrow(t *testing.T) {
 	if _, err := f.importInto(f.mars, f.export(t, f.earth, f.mars)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.svc.AcceptTrade(f.admin, tr.ID); err != nil {
+	if _, err := f.svc.AcceptTrade(f.admin, tr.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	advance(24 * time.Hour)
@@ -82,7 +82,7 @@ func TestWithdrawnOfferReachesTheBuyerColonyByMessage(t *testing.T) {
 	if got := f.status(t, tr.ID); got != "withdrawn/withdrawn" {
 		t.Fatalf("status %s", got)
 	}
-	if _, err := f.svc.AcceptTrade(f.admin, tr.ID); err == nil {
+	if _, err := f.svc.AcceptTrade(f.admin, tr.ID, nil); err == nil {
 		t.Fatal("accepted a withdrawn offer")
 	}
 }
@@ -237,7 +237,7 @@ func TestTimelyAcceptanceIsCreditedUntilTheSettleByDate(t *testing.T) {
 				t.Fatal(err)
 			}
 			f.deliver(t, f.earth, f.mars)
-			if _, err := f.svc.AcceptTrade(f.admin, tr.ID); err != nil {
+			if _, err := f.svc.AcceptTrade(f.admin, tr.ID, nil); err != nil {
 				t.Fatal(err)
 			}
 			if c.oldOffer {

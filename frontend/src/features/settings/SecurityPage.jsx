@@ -9,6 +9,7 @@ import Mono from '../../components/Mono'
 import { SoftChip } from '../../components/Chips'
 import PageHeader from '../../components/PageHeader'
 import { useNotify } from '../../components/Notifications'
+import DevicesCard from './DevicesCard'
 
 function ChangePasswordCard() {
   const notify = useNotify()
@@ -182,7 +183,7 @@ export default function SecurityPage() {
   const { mfaEnrollmentRequired } = useSession()
   return (
     <>
-      <PageHeader title="Security" description="Manage how you sign in." />
+      <PageHeader title="Security" description="Manage how you sign in and how your trades are signed." />
       {mfaEnrollmentRequired && (
         <Alert severity="warning" sx={{ mb: 2 }}>
           This platform requires administrators to use two-factor authentication. Set it up below to continue.
@@ -195,6 +196,11 @@ export default function SecurityPage() {
         <Grid size={{ xs: 12, lg: 6 }}>
           <ChangePasswordCard />
         </Grid>
+        {!mfaEnrollmentRequired && (
+          <Grid size={{ xs: 12, lg: 6 }}>
+            <DevicesCard />
+          </Grid>
+        )}
       </Grid>
     </>
   )

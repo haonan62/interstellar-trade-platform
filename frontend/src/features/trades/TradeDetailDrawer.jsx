@@ -2,6 +2,7 @@ import { Alert, Box, Divider, Drawer, IconButton, Stack, Step, StepLabel, Steppe
 import CloseOutlined from '@mui/icons-material/CloseOutlined'
 import { TradeStatusChip } from '../../components/Chips'
 import Mono from '../../components/Mono'
+import { useTrade } from '../../api/queries'
 import { TRADE_STATUS, TRADE_STEPS } from '../../lib/constants'
 import { formatAmount, formatDateTime } from '../../lib/format'
 
@@ -16,7 +17,26 @@ function Field({ label, children }) {
   )
 }
 
+// SignedText shows exactly what a user signed.
+function SignedText({ label, signed }) {
+  if (!signed) return null
+  return (
+    <Box component="details" sx={{ py: 0.75 }}>
+      <Typography component="summary" variant="body2" color="text.secondary" sx={{ cursor: 'pointer' }}>
+        {label}
+      </Typography>
+      <Box component="pre" sx={{ m: 0, mt: 1, p: 1.5, borderRadius: 1, bgcolor: 'action.hover', fontSize: '0.75rem', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+        {signed.text}
+      </Box>
+      <Field label="Key">
+        <Mono value={signed.public_key} copy />
+      </Field>
+    </Box>
+  )
+}
+
 export default function TradeDetailDrawer({ trade, onClose, actions }) {
+  const signed = useTrade(trade).data
   const step = trade ? TRADE_STATUS[trade.status]?.step : undefined
   const steps = TRADE_STEPS[trade?.side] ?? []
   return (
@@ -91,6 +111,8 @@ export default function TradeDetailDrawer({ trade, onClose, actions }) {
           <Field label="Settlement envelope">
             <Mono value={trade.settlement_envelope_id} copy />
           </Field>
+          <SignedText label="What the seller signed" signed={signed?.signed_offer} />
+          <SignedText label="What the buyer signed" signed={signed?.signed_acceptance} />
           {actions && (
             <Stack direction="row" spacing={1} sx={{ mt: 3, flexWrap: 'wrap', rowGap: 1 }}>
               {actions}

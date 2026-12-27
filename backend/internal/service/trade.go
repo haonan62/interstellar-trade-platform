@@ -2,6 +2,7 @@ package service
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -35,63 +36,21 @@ const (
 )
 
 func (s *Service) CreateOffer(token string, req CreateOfferRequest) (domain.TradeView, error) {
-	asset := strings.TrimSpace(req.Asset)
-	if asset == "" || !domain.ValidAmount(req.Price) {
-		return domain.TradeView{}, domain.BadRequest("asset and a positive price within limits are required")
-	}
-	if utf8.RuneCountInString(asset) > MaxAssetLen {
-		return domain.TradeView{}, domain.BadRequest(fmt.Sprintf("asset must be at most %d characters", MaxAssetLen))
-	}
-	if !domain.OneLine(asset) {
-		return domain.TradeView{}, domain.BadRequest("asset must not contain line breaks or control characters")
-	}
-	ttl, err := duration("ttl_seconds", req.TTLSeconds, DefaultOfferTTL, MinOfferTTL, MaxOfferTTL)
-	if err != nil {
-		return domain.TradeView{}, err
-	}
-	settle, err := duration("settle_within_seconds", req.SettleWithinSeconds, DefaultSettleWindow, MinSettleWindow, MaxSettleWindow)
-	if err != nil {
-		return domain.TradeView{}, err
-	}
-	if (req.BuyerUserID == "") == (strings.TrimSpace(req.BuyerAddress) == "") {
-		return domain.TradeView{}, domain.BadRequest("give either buyer_address (username@colony) or buyer_user_id")
-	}
-	colonyID, buyer, err := s.offerParties(token, req)
-	if err != nil {
-		return domain.TradeView{}, err
-	}
-	return updateColony(s, token, colonyID, storage.Scope{Users: []string{req.SellerUserID}}, func(state *domain.AppState, actor *domain.User, colony *domain.Colony) (domain.TradeView, error) {
-		seller := state.Users[req.SellerUserID]
-		if seller == nil || seller.ColonyID != colony.ID {
-			return domain.TradeView{}, domain.NotFound("seller not found")
-		}
-		if actor.ID != seller.ID && !domain.HasRole(actor, "super_admin") {
-			return domain.TradeView{}, domain.Forbidden("only the seller can create this offer")
-		}
-		if !domain.HasRole(actor, "super_admin") && !domain.HasRole(actor, "trader") {
-			return domain.TradeView{}, domain.Forbidden("trader role is required")
-		}
-		trade := &domain.Trade{ColonyID: colony.ID, Asset: asset, Price: req.Price, SellerUserID: seller.ID, SellerName: seller.DisplayName, SellerColonyID: colony.ID, SellerColonyName: colony.Name, Status: domain.StatusOffered}
-		if err := addressBuyer(colony, trade, buyer, req.BuyerAddress); err != nil {
-			return domain.TradeView{}, err
-		}
-		if err := requireTrust(colony, trade.BuyerColonyID); err != nil {
-			return domain.TradeView{}, err
-		}
+	id, created := "", domain.NowFn()
+	if req.Signed != nil {
 		var err error
-		if trade.ID, err = domain.NewID("trd"); err != nil {
-			return domain.TradeView{}, domain.InternalErr(err.Error())
+		if req, id, created, err = readSignedOffer(req); err != nil {
+			return domain.TradeView{}, err
 		}
-		expires := domain.NowFn().UTC().Add(ttl)
-		trade.CreatedAt = domain.NowUTC()
-		trade.ExpiresAt = expires.Format(time.RFC3339)
-		trade.SettleBy = expires.Add(settle).Format(time.RFC3339)
-		terms := domain.OfferPayload{TradeID: trade.ID, Asset: asset, Price: req.Price, SellerUserID: seller.ID, SellerColonyID: colony.ID, BuyerUserID: trade.BuyerUserID, BuyerUsername: trade.BuyerUsername, BuyerColonyID: trade.BuyerColonyID, CreatedAt: trade.CreatedAt, ExpiresAt: trade.ExpiresAt, SettleBy: trade.SettleBy}
-		if trade.SignedOffer, err = seller.SignTerms(&terms); err != nil {
+	}
+	return offer(s, updateColony[domain.TradeView], token, req, id, created, func(state *domain.AppState, actor *domain.User, colony *domain.Colony, trade *domain.Trade) (domain.TradeView, error) {
+		seller := state.Users[trade.SellerUserID]
+		var err error
+		if trade.SignedOffer, err = userSignature(actor, seller, offerTerms(trade), req.Signed); err != nil {
 			return domain.TradeView{}, err
 		}
 		payload := domain.OfferPayload{TradeID: trade.ID, SellerName: seller.DisplayName, BuyerName: trade.BuyerName, Signed: trade.SignedOffer}
-		env, err := newEnvelope(colony, "offer", trade.BuyerColonyID, payload, trade.CreatedAt)
+		env, err := newEnvelope(colony, "offer", trade.BuyerColonyID, payload, domain.NowUTC())
 		if err != nil {
 			return domain.TradeView{}, err
 		}
@@ -102,6 +61,121 @@ func (s *Service) CreateOffer(token string, req CreateOfferRequest) (domain.Trad
 			return domain.TradeView{}, domain.InternalErr(err.Error())
 		}
 		return toTradeView(trade), nil
+	})
+}
+
+// DraftOffer returns the text to sign for an offer. Nothing is stored.
+func (s *Service) DraftOffer(token string, req CreateOfferRequest) (DraftText, error) {
+	if req.Signed != nil {
+		return DraftText{}, domain.BadRequest("this offer is signed already")
+	}
+	return offer(s, readColony[DraftText], token, req, "", domain.NowFn(), func(_ *domain.AppState, _ *domain.User, _ *domain.Colony, trade *domain.Trade) (DraftText, error) {
+		return draft(offerTerms(trade))
+	})
+}
+
+var tradeIDPattern = regexp.MustCompile(`^trd_[0-9a-f]{16}$`)
+
+// readSignedOffer turns a signed offer into the request it answers, plus the
+// trade ID and time that the server would choose otherwise. The caller builds
+// the offer from these as usual, and userSignature then compares the texts.
+func readSignedOffer(req CreateOfferRequest) (out CreateOfferRequest, id string, created time.Time, err error) {
+	signed := req.Signed
+	if req != (CreateOfferRequest{Signed: signed}) {
+		return out, "", created, domain.BadRequest("give either signed or the other fields")
+	}
+	var p domain.OfferPayload
+	if err := domain.ParseTerms(signed.Text, &p); err != nil {
+		return out, "", created, err
+	}
+	if !tradeIDPattern.MatchString(p.TradeID) {
+		return out, "", created, domain.BadRequest("trade_id must be trd_ and 16 random hex digits")
+	}
+	if created, err = signingTime(p.CreatedAt); err != nil {
+		return out, "", created, err
+	}
+	expires, err1 := time.Parse(time.RFC3339, p.ExpiresAt)
+	settleBy, err2 := time.Parse(time.RFC3339, p.SettleBy)
+	if err1 != nil || err2 != nil {
+		return out, "", created, domain.BadRequest("the signed text has an invalid time")
+	}
+	out = CreateOfferRequest{
+		SellerUserID: p.SellerUserID, BuyerUserID: p.BuyerUserID, Asset: p.Asset, Price: p.Price, Signed: signed,
+		TTLSeconds: int64(expires.Sub(created) / time.Second), SettleWithinSeconds: int64(settleBy.Sub(expires) / time.Second),
+	}
+	if p.BuyerUserID == "" {
+		out.BuyerAddress = p.BuyerUsername + "@" + p.BuyerColonyID
+	}
+	return out, p.TradeID, created, nil
+}
+
+func offerTerms(t *domain.Trade) *domain.OfferPayload {
+	return &domain.OfferPayload{TradeID: t.ID, Asset: t.Asset, Price: t.Price, SellerUserID: t.SellerUserID, SellerColonyID: t.SellerColonyID, BuyerUserID: t.BuyerUserID, BuyerUsername: t.BuyerUsername, BuyerColonyID: t.BuyerColonyID, CreatedAt: t.CreatedAt, ExpiresAt: t.ExpiresAt, SettleBy: t.SettleBy}
+}
+
+type inColonyFunc[T any] func(s *Service, token, colonyID string, sc storage.Scope, fn colonyFunc[T]) (T, error)
+
+// offer checks a request and calls fn with the trade it asks for, which is not
+// stored yet. An empty id means a new one.
+func offer[T any](s *Service, run inColonyFunc[T], token string, req CreateOfferRequest, id string, created time.Time, fn func(*domain.AppState, *domain.User, *domain.Colony, *domain.Trade) (T, error)) (T, error) {
+	var zero T
+	asset := strings.TrimSpace(req.Asset)
+	if asset == "" || !domain.ValidAmount(req.Price) {
+		return zero, domain.BadRequest("asset and a positive price within limits are required")
+	}
+	if utf8.RuneCountInString(asset) > MaxAssetLen {
+		return zero, domain.BadRequest(fmt.Sprintf("asset must be at most %d characters", MaxAssetLen))
+	}
+	if !domain.OneLine(asset) {
+		return zero, domain.BadRequest("asset must not contain line breaks or control characters")
+	}
+	ttl, err := duration("ttl_seconds", req.TTLSeconds, DefaultOfferTTL, MinOfferTTL, MaxOfferTTL)
+	if err != nil {
+		return zero, err
+	}
+	settle, err := duration("settle_within_seconds", req.SettleWithinSeconds, DefaultSettleWindow, MinSettleWindow, MaxSettleWindow)
+	if err != nil {
+		return zero, err
+	}
+	expires := created.UTC().Add(ttl)
+	if !expires.After(domain.NowFn()) {
+		return zero, domain.BadRequest("the offer has expired already")
+	}
+	if (req.BuyerUserID == "") == (strings.TrimSpace(req.BuyerAddress) == "") {
+		return zero, domain.BadRequest("give either buyer_address (username@colony) or buyer_user_id")
+	}
+	if id == "" {
+		if id, err = domain.NewID("trd"); err != nil {
+			return zero, domain.InternalErr(err.Error())
+		}
+	}
+	colonyID, buyer, err := s.offerParties(token, req)
+	if err != nil {
+		return zero, err
+	}
+	return run(s, token, colonyID, storage.Scope{Users: []string{req.SellerUserID}, Trades: []string{id}}, func(state *domain.AppState, actor *domain.User, colony *domain.Colony) (T, error) {
+		seller := state.Users[req.SellerUserID]
+		if seller == nil || seller.ColonyID != colony.ID {
+			return zero, domain.NotFound("seller not found")
+		}
+		if actor.ID != seller.ID && !domain.HasRole(actor, "super_admin") {
+			return zero, domain.Forbidden("only the seller can create this offer")
+		}
+		if !domain.HasRole(actor, "super_admin") && !domain.HasRole(actor, "trader") {
+			return zero, domain.Forbidden("trader role is required")
+		}
+		trade := &domain.Trade{ID: id, ColonyID: colony.ID, Asset: asset, Price: req.Price, SellerUserID: seller.ID, SellerName: seller.DisplayName, SellerColonyID: colony.ID, SellerColonyName: colony.Name, Status: domain.StatusOffered,
+			CreatedAt: created.UTC().Format(time.RFC3339), ExpiresAt: expires.Format(time.RFC3339), SettleBy: expires.Add(settle).Format(time.RFC3339)}
+		if err := addressBuyer(colony, trade, buyer, req.BuyerAddress); err != nil {
+			return zero, err
+		}
+		if err := requireTrust(colony, trade.BuyerColonyID); err != nil {
+			return zero, err
+		}
+		if state.Trade(colony.ID, id) != nil {
+			return zero, domain.Conflict("this offer was submitted already")
+		}
+		return fn(state, actor, colony, trade)
 	})
 }
 
@@ -168,50 +242,27 @@ func findPeer(c *domain.Colony, name string) (string, error) {
 	return found, nil
 }
 
-func (s *Service) AcceptTrade(token, tradeID string) (domain.TradeView, error) {
-	colonyID, err := s.tradeColony(token, tradeID, "", isBuyerRecord)
-	if err != nil {
-		return domain.TradeView{}, err
-	}
-	return updateColony(s, token, colonyID, storage.Scope{Trades: []string{tradeID}}, func(state *domain.AppState, actor *domain.User, colony *domain.Colony) (domain.TradeView, error) {
-		trade := state.Trade(colony.ID, tradeID)
-		if trade == nil {
-			return domain.TradeView{}, domain.NotFound("trade not found")
+// AcceptTrade accepts an offer. signed is the acceptance signed on the buyer's
+// device; DraftAcceptance returns the text for it.
+func (s *Service) AcceptTrade(token, tradeID string, signed *domain.SignedText) (domain.TradeView, error) {
+	at := domain.NowFn()
+	if signed != nil {
+		var p domain.AcceptancePayload
+		err := domain.ParseTerms(signed.Text, &p)
+		if err == nil {
+			at, err = signingTime(p.AcceptedAt)
 		}
-		if trade.Status != domain.StatusReceived {
-			return domain.TradeView{}, domain.Conflict("trade is not ready for acceptance (" + trade.Status + ")")
-		}
-		if isExpired(trade, domain.NowFn()) {
-			return domain.TradeView{}, domain.Conflict("offer has expired")
-		}
-		buyer := state.Users[trade.BuyerUserID]
-		if buyer == nil {
-			return domain.TradeView{}, domain.NotFound("buyer not found")
-		}
-		if actor.ID != buyer.ID && !domain.HasRole(actor, "super_admin") {
-			return domain.TradeView{}, domain.Forbidden("only the buyer can accept this trade")
-		}
-		if !domain.HasRole(actor, "super_admin") && !domain.HasRole(actor, "trader") {
-			return domain.TradeView{}, domain.Forbidden("trader role is required")
-		}
-		if err := requireTrust(colony, trade.SellerColonyID); err != nil {
+		if err != nil {
 			return domain.TradeView{}, err
 		}
-		acc := colony.Accounts[buyer.ID]
-		if acc == nil {
-			return domain.TradeView{}, domain.NotFound("buyer account not found")
-		}
-		if acc.Balance < trade.Price {
-			return domain.TradeView{}, domain.Conflict("insufficient buyer balance")
-		}
-		acceptedAt := domain.NowUTC()
-		terms := domain.AcceptancePayload{TradeID: trade.ID, OfferSHA256: trade.SignedOffer.SHA256(), DebitAmount: trade.Price, SellerColonyID: trade.SellerColonyID, BuyerUserID: buyer.ID, BuyerColonyID: colony.ID, AcceptedAt: acceptedAt}
-		signed, err := buyer.SignTerms(&terms)
+	}
+	return acceptance(s, updateColony[domain.TradeView], token, tradeID, at, func(actor, buyer *domain.User, colony *domain.Colony, trade *domain.Trade, terms *domain.AcceptancePayload) (domain.TradeView, error) {
+		signed, err := userSignature(actor, buyer, terms, signed)
 		if err != nil {
 			return domain.TradeView{}, err
 		}
 		payload := domain.AcceptancePayload{TradeID: trade.ID, BuyerName: buyer.DisplayName, Signed: signed}
-		env, err := newEnvelope(colony, "acceptance", trade.SellerColonyID, payload, acceptedAt)
+		env, err := newEnvelope(colony, "acceptance", trade.SellerColonyID, payload, domain.NowUTC())
 		if err != nil {
 			return domain.TradeView{}, err
 		}
@@ -219,15 +270,66 @@ func (s *Service) AcceptTrade(token, tradeID string) (domain.TradeView, error) {
 		if err := domain.AdvanceTrade(trade, domain.StatusAccepted); err != nil {
 			return domain.TradeView{}, err
 		}
+		acc := colony.Accounts[buyer.ID]
 		acc.Balance -= trade.Price
 		colony.Outbox = append(colony.Outbox, env)
-		trade.AcceptedAt = acceptedAt
+		trade.AcceptedAt = terms.AcceptedAt
 		trade.SignedAcceptance = signed
 		trade.AcceptanceEnvelopeID = env.ID
 		if err := appendLedger(colony, "trade_accepted", actor.ID, map[string]any{"trade_id": trade.ID, "debit_amount": trade.Price, "new_balance": acc.Balance, "envelope_id": env.ID}); err != nil {
 			return domain.TradeView{}, domain.InternalErr(err.Error())
 		}
 		return toTradeView(trade), nil
+	})
+}
+
+// DraftAcceptance returns the text to sign for accepting an offer.
+func (s *Service) DraftAcceptance(token, tradeID string) (DraftText, error) {
+	return acceptance(s, readColony[DraftText], token, tradeID, domain.NowFn(), func(_, _ *domain.User, _ *domain.Colony, _ *domain.Trade, terms *domain.AcceptancePayload) (DraftText, error) {
+		return draft(terms)
+	})
+}
+
+// acceptance checks that the actor may accept the trade at the given time and
+// calls fn with the terms to sign.
+func acceptance[T any](s *Service, run inColonyFunc[T], token, tradeID string, at time.Time, fn func(actor, buyer *domain.User, colony *domain.Colony, trade *domain.Trade, terms *domain.AcceptancePayload) (T, error)) (T, error) {
+	var zero T
+	colonyID, err := s.tradeColony(token, tradeID, "", isBuyerRecord)
+	if err != nil {
+		return zero, err
+	}
+	return run(s, token, colonyID, storage.Scope{Trades: []string{tradeID}}, func(state *domain.AppState, actor *domain.User, colony *domain.Colony) (T, error) {
+		trade := state.Trade(colony.ID, tradeID)
+		if trade == nil {
+			return zero, domain.NotFound("trade not found")
+		}
+		if trade.Status != domain.StatusReceived {
+			return zero, domain.Conflict("trade is not ready for acceptance (" + trade.Status + ")")
+		}
+		if isExpired(trade, domain.NowFn()) || isExpired(trade, at) {
+			return zero, domain.Conflict("offer has expired")
+		}
+		buyer := state.Users[trade.BuyerUserID]
+		if buyer == nil {
+			return zero, domain.NotFound("buyer not found")
+		}
+		if actor.ID != buyer.ID && !domain.HasRole(actor, "super_admin") {
+			return zero, domain.Forbidden("only the buyer can accept this trade")
+		}
+		if !domain.HasRole(actor, "super_admin") && !domain.HasRole(actor, "trader") {
+			return zero, domain.Forbidden("trader role is required")
+		}
+		if err := requireTrust(colony, trade.SellerColonyID); err != nil {
+			return zero, err
+		}
+		acc := colony.Accounts[buyer.ID]
+		if acc == nil {
+			return zero, domain.NotFound("buyer account not found")
+		}
+		if acc.Balance < trade.Price {
+			return zero, domain.Conflict("insufficient buyer balance")
+		}
+		return fn(actor, buyer, colony, trade, &domain.AcceptancePayload{TradeID: trade.ID, OfferSHA256: trade.SignedOffer.SHA256(), DebitAmount: trade.Price, SellerColonyID: trade.SellerColonyID, BuyerUserID: buyer.ID, BuyerColonyID: colony.ID, AcceptedAt: at.UTC().Format(time.RFC3339)})
 	})
 }
 

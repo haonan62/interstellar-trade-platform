@@ -1,6 +1,6 @@
 # Making signatures mean something (design, partly implemented)
 
-Status: steps 1 and 2 are implemented; steps 3 and 4 are open. The decisions at the end were made on 2026-12-27.
+Status: steps 1 to 3 are implemented; step 4 is open. The decisions at the end were made on 2026-12-27.
 
 ## Problem
 
@@ -9,7 +9,7 @@ Every message is signed, but the signatures prove less than they seem to:
 | Today | Effect |
 |---|---|
 | Signing keys were stored in plain text (fixed in step 1) | A leaked backup was enough to sign as any colony or user. |
-| The server creates and holds every user's key | A user's signature only proves that the server signed. A super_admin can accept a trade as any buyer. |
+| The server creates and holds every user's key (until they add a device, step 3) | A user's signature only proves that the server signed. A super_admin can accept a trade as any buyer. |
 | A key can never be replaced | After a leak, a colony has to be abandoned. |
 
 ## 1. Encrypted keys (done)
@@ -47,15 +47,24 @@ settle_by=2026-02-07T00:00:00Z
 
 **Upgrade both colonies before they exchange bundles.** A version from before signed texts cannot read the new messages: it holds them, and they can be retried there after its upgrade.
 
-## 3. Users sign in their own browser (agreed)
+## 3. Users sign on their own devices (done)
 
-- The browser creates the key (WebCrypto Ed25519, not extractable, kept in IndexedDB). The server only gets the public key.
-- **A key belongs to a device, not to a user.** A user registers one per browser, with password and MFA, and can revoke it. Nothing has to be backed up: after losing a device, register another.
-- The user signs an offer, acceptance or cancel request before sending it. The server checks the signature against the user's registered keys and forwards it. The user's colony still vouches for the key by signing the envelope, so other colonies need no change in trust.
-- The user signs the text described below, which the page can show as it is.
-- Automatic actions (rejections, settlements, refunds, expiry) are signed by the colony only, as today.
+- The browser creates the key (WebCrypto Ed25519, not extractable, kept in IndexedDB). The server only gets the public key. This needs HTTPS (or localhost) and a current browser.
+- **A key belongs to a device, not to a user.** A user adds each browser under Security, with password and one-time code, and can revoke it there. Nothing has to be backed up: after losing a device, add another.
+- To register, the new key signs `itp/device/v1` with the lines `user_id` and `name`. So the device has shown that it can sign before the server stops signing.
+- **From the first device on, the server never signs for that user again**, not even after all devices are revoked. An administrator cannot offer, accept or cancel for them either. Withdrawing an offer stays possible, because the colony signs that.
+- The server drafts the text (`POST /trades/offers/draft`, `/trades/{id}/accept/draft`, `/trades/{id}/cancel/draft`). The browser checks that it says what the user sees, including the hash of the seller's text, then signs it and sends `{"signed": {"text", "signature", "public_key"}}` to the usual endpoint. A script may also write the text itself; [sign-example.mjs](../scripts/sign-example.mjs) shows how to register and trade.
+- The server builds the text again from its own records and accepts only an exact match, signed by an active device of the signed-in user in the last 10 minutes. The same offer cannot be submitted twice.
+- The user's colony still vouches for the key by signing the envelope, so other colonies need no change and notice nothing.
+- The details of a trade show both signed texts and keys.
+- Automatic actions (rejections, settlements, refunds, expiry) are signed by the colony only, as before.
+- Users without a device are not affected; the server signs for them.
 
-What it proves: a user's device approved exactly these terms. A dishonest server operator could still register a key of their own for a user or serve altered web code, so it is evidence against outsiders and other administrators, not against the operator.
+What it proves: a user's device approved exactly these terms. The limits:
+
+- An administrator who resets a user's password (and MFA) can sign in as them and register a device. This leaves traces: the user is locked out, their device list shows it, and it is in the audit log.
+- A dishonest server operator could register a key for a user or serve altered web code. So it is evidence against outsiders and other users, not against the operator.
+- Do not go back to a version from before this step: it would sign for everyone again.
 
 ## 4. Replacing a key (agreed)
 
@@ -67,7 +76,7 @@ What it proves: a user's device approved exactly these terms. A dishonest server
 
 1. **Encrypted keys (done).**
 2. **Signed texts (done).** The server still signs, so users see no change.
-3. **Device keys.** Registration, signing in the browser, and the end of signing by the server for users who have a device key.
+3. **Device keys (done).** Registration, signing in the browser, and the end of signing by the server for users who have a device key.
 4. **Colony key replacement.**
 
 ## Decisions (made 2026-12-27)

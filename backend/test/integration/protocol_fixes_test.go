@@ -261,7 +261,7 @@ func TestAcceptNeedsBuyerColonysTrustAndDoesNotDebit(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.revoke(t, f.mars, f.earth)
-	_, err := f.svc.AcceptTrade(f.admin, tr.ID)
+	_, err := f.svc.AcceptTrade(f.admin, tr.ID, nil)
 	wantStatus(t, err, http.StatusConflict, "accept")
 	if got := f.balance(t, f.mars, f.buyer); got != 1000 {
 		t.Fatalf("buyer debited: %d", got)
@@ -278,7 +278,7 @@ func TestAcceptingAfterTheSellerColonyRevokedIsRefunded(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.revoke(t, f.earth, f.mars)
-	if _, err := f.svc.AcceptTrade(f.admin, tr.ID); err != nil { // Mars cannot know
+	if _, err := f.svc.AcceptTrade(f.admin, tr.ID, nil); err != nil { // Mars cannot know
 		t.Fatal(err)
 	}
 	for _, r := range [][2]string{{f.mars, f.earth}, {f.earth, f.mars}} {

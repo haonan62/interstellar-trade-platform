@@ -224,6 +224,7 @@ super_admin can touch a super_admin; nobody can modify their own account here).
 | Change roles | `POST /api/v1/users/{id}/roles` `{"roles": ["trader"]}` |
 | Forgotten password / locked account | `POST /api/v1/users/{id}/reset-password` returns a one-time `reset_token` (valid 1 h); hand it to the user, who calls `POST /api/v1/auth/reset-password` `{"reset_token","new_password"}`. Clears the lockout, revokes sessions. |
 | Lost authenticator | `POST /api/v1/users/{id}/mfa/reset`, user enrols again |
+| Lost signing device | Nothing to do for you: the user signs in on another browser, adds it under Security and revokes the lost one. An administrator cannot sign for a user who has added a device. |
 
 Accounts lock for 15 minutes after 5 consecutive failed logins (password or MFA code).
 

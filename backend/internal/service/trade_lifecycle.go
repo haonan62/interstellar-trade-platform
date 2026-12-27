@@ -57,7 +57,7 @@ func isCancellable(t *domain.Trade) bool {
 //     the request, which is safe.
 //
 // colonyID is only needed by a super_admin when both are possible.
-func (s *Service) CancelTrade(token, tradeID, colonyID string) (domain.TradeView, error) {
+func (s *Service) CancelTrade(token, tradeID, colonyID string, signed *domain.SignedText) (domain.TradeView, error) {
 	colonyID, err := s.tradeColony(token, tradeID, colonyID, isCancellable)
 	if err != nil {
 		return domain.TradeView{}, err
@@ -72,9 +72,12 @@ func (s *Service) CancelTrade(token, tradeID, colonyID string) (domain.TradeView
 		}
 		var err error
 		if trade.Side() == domain.SideSeller {
+			if signed != nil {
+				return domain.TradeView{}, domain.BadRequest("withdrawing an offer is signed by the colony, not by the user")
+			}
 			err = withdrawOffer(actor, colony, trade)
 		} else {
-			err = requestCancel(actor, colony, trade, state.Users[trade.BuyerUserID])
+			err = requestCancel(actor, colony, trade, state.Users[trade.BuyerUserID], signed)
 		}
 		if err != nil {
 			return domain.TradeView{}, err
@@ -102,19 +105,51 @@ func withdrawOffer(actor *domain.User, colony *domain.Colony, trade *domain.Trad
 	return nil
 }
 
-func requestCancel(actor *domain.User, colony *domain.Colony, trade *domain.Trade, buyer *domain.User) error {
+// DraftCancel returns the text to sign for asking the seller colony to cancel.
+func (s *Service) DraftCancel(token, tradeID, colonyID string) (DraftText, error) {
+	colonyID, err := s.tradeColony(token, tradeID, colonyID, isCancellable)
+	if err != nil {
+		return DraftText{}, err
+	}
+	return readColony(s, token, colonyID, storage.Scope{Trades: []string{tradeID}}, func(state *domain.AppState, actor *domain.User, colony *domain.Colony) (DraftText, error) {
+		trade := state.Trade(colony.ID, tradeID)
+		if trade == nil || !isCancellable(trade) || trade.Side() == domain.SideSeller {
+			return DraftText{}, domain.Conflict("this trade needs no signed cancellation")
+		}
+		if actor.ID != trade.BuyerUserID && !domain.HasRole(actor, "super_admin") {
+			return DraftText{}, domain.Forbidden("only the buyer can request cancellation of an acceptance")
+		}
+		return draft(cancelTerms(trade, domain.NowFn()))
+	})
+}
+
+func cancelTerms(t *domain.Trade, at time.Time) *domain.CancelPayload {
+	return &domain.CancelPayload{TradeID: t.ID, SellerColonyID: t.SellerColonyID, BuyerUserID: t.BuyerUserID, BuyerColonyID: t.BuyerColonyID, RequestedAt: at.UTC().Format(time.RFC3339)}
+}
+
+func requestCancel(actor *domain.User, colony *domain.Colony, trade *domain.Trade, buyer *domain.User, signed *domain.SignedText) error {
 	if buyer == nil {
 		return domain.NotFound("buyer not found")
 	}
 	if actor.ID != buyer.ID && !domain.HasRole(actor, "super_admin") {
 		return domain.Forbidden("only the buyer can request cancellation of an acceptance")
 	}
-	now := domain.NowUTC()
-	signed, err := buyer.SignTerms(&domain.CancelPayload{TradeID: trade.ID, SellerColonyID: trade.SellerColonyID, BuyerUserID: buyer.ID, BuyerColonyID: colony.ID, RequestedAt: now})
+	at := domain.NowFn()
+	if signed != nil {
+		var p domain.CancelPayload
+		err := domain.ParseTerms(signed.Text, &p)
+		if err == nil {
+			at, err = signingTime(p.RequestedAt)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	signed, err := userSignature(actor, buyer, cancelTerms(trade, at), signed)
 	if err != nil {
 		return err
 	}
-	env, err := newEnvelope(colony, "cancel_request", trade.SellerColonyID, domain.CancelPayload{TradeID: trade.ID, Signed: signed}, now)
+	env, err := newEnvelope(colony, "cancel_request", trade.SellerColonyID, domain.CancelPayload{TradeID: trade.ID, Signed: signed}, domain.NowUTC())
 	if err != nil {
 		return err
 	}

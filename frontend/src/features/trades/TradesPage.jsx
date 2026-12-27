@@ -10,7 +10,7 @@ import BlockOutlined from '@mui/icons-material/BlockOutlined'
 import UndoOutlined from '@mui/icons-material/UndoOutlined'
 import GavelOutlined from '@mui/icons-material/GavelOutlined'
 import { api } from '../../api/endpoints'
-import { useAction, useTrades } from '../../api/queries'
+import { useAction, useTrades, useUsers } from '../../api/queries'
 import { useSession } from '../../auth/SessionProvider'
 import { canTrade, isSuperAdmin } from '../../auth/permissions'
 import PageHeader from '../../components/PageHeader'
@@ -23,6 +23,7 @@ import { COMPLETED_TRADE_STATUSES, OPEN_TRADE_STATUSES, tradeKey } from '../../l
 import { formatAmount, formatRelative } from '../../lib/format'
 import CreateOfferDialog from './CreateOfferDialog'
 import TradeDetailDrawer from './TradeDetailDrawer'
+import { acceptTrade, requestCancel } from './signedActions'
 import { tradeActions } from './tradeActions'
 
 const FILTERS = {
@@ -32,13 +33,15 @@ const FILTERS = {
   closed: (t) => !OPEN_TRADE_STATUSES.has(t.status) && !COMPLETED_TRADE_STATUSES.has(t.status),
 }
 
-// Confirmation copy for each action. `run` calls the API.
+// Confirmation copy for each action. `run` calls the API; `signed` ones are signed
+// by the user.
 const ACTIONS = {
   accept: {
     title: 'Accept offer',
     message: (t) => `Accept ${t.asset} for ${formatAmount(t.price)} credits? The amount moves into escrow until settlement.`,
     label: 'Accept',
-    run: (t) => api.acceptTrade(t.id),
+    signed: true,
+    run: (t, user) => acceptTrade(user, t),
     done: 'Offer accepted. Export a relay bundle to notify the seller colony.',
   },
   withdraw: {
@@ -56,7 +59,8 @@ const ACTIONS = {
       'Send a signed cancellation request to the seller colony. You are refunded only when the seller colony confirms.',
     label: 'Send request',
     danger: true,
-    run: (t) => api.cancelTrade(t.id, t.colony_id),
+    signed: true,
+    run: (t, user) => requestCancel(user, t),
     done: 'Cancellation request queued for relay.',
   },
   forceRefund: {
@@ -74,6 +78,8 @@ export default function TradesPage() {
   const { user } = useSession()
   const notify = useNotify()
   const trades = useTrades()
+  const users = useUsers()
+  const actionsFor = (t) => tradeActions(user, t, users.data?.find((u) => u.id === t.buyer_user_id))
   const [params, setParams] = useSearchParams()
   const [filter, setFilter] = useState('all')
   const [search, setSearch] = useState('')
@@ -83,7 +89,7 @@ export default function TradesPage() {
   const creating = params.get('new') === '1'
   const setCreating = (on) => setParams(on ? { new: '1' } : {}, { replace: true })
 
-  const run = useAction(({ kind, trade }) => ACTIONS[kind].run(trade), {
+  const run = useAction(({ kind, trade }) => ACTIONS[kind].run(trade, user), {
     onSuccess: (_, { kind }) => {
       notify.success(ACTIONS[kind].done)
       setPendingAction(null)
@@ -110,7 +116,7 @@ export default function TradesPage() {
   }
 
   const actionButtons = (t) => {
-    const a = tradeActions(user, t)
+    const a = actionsFor(t)
     return [
       a.accept && (
         <Button key="accept" variant="contained" size="small" onClick={() => ask('accept', t)}>
@@ -163,7 +169,7 @@ export default function TradesPage() {
       type: 'actions',
       width: 80,
       getActions: ({ row }) => {
-        const a = tradeActions(user, row)
+        const a = actionsFor(row)
         const items = []
         if (a.accept) items.push(<GridActionsCellItem key="a" icon={<CheckCircleOutline color="success" />} label="Accept" onClick={() => ask('accept', row)} />)
         if (a.withdraw) items.push(<GridActionsCellItem key="w" icon={<BlockOutlined />} label="Withdraw offer" onClick={() => ask('withdraw', row)} showInMenu />)
@@ -233,7 +239,7 @@ export default function TradesPage() {
           open
           onClose={() => setPendingAction(null)}
           title={action.title}
-          message={action.message(pendingAction.trade)}
+          message={`${action.message(pendingAction.trade)}${action.signed && user.signs_on_device ? ' You sign this with the key in this browser.' : ''}`}
           confirmLabel={action.label}
           danger={action.danger}
           onConfirm={() => run.mutate(pendingAction)}
