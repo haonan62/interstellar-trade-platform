@@ -30,7 +30,14 @@ func (s *Store) CheckIntegrity(ctx context.Context) (domain.IntegrityReport, err
 func stateIntegrity(st *domain.AppState) domain.IntegrityReport {
 	r := domain.IntegrityReport{CheckedAt: domain.NowUTC(), Colonies: []domain.ColonyIntegrity{}, Money: &domain.MoneyIntegrity{}}
 	escrow := map[string]int64{}
+	goods := map[string]map[string]domain.TradedGoods{}
+	for id := range st.Colonies {
+		goods[id] = map[string]domain.TradedGoods{}
+	}
 	for _, t := range st.Trades {
+		if sums := goods[t.ColonyID]; sums != nil {
+			t.CountGoods(sums)
+		}
 		if !t.InEscrow() {
 			continue
 		}
@@ -54,6 +61,7 @@ func stateIntegrity(st *domain.AppState) domain.IntegrityReport {
 		}
 		ci := v.Finish(c)
 		ci.Books = domain.CheckBooks(c, balances, escrow[id])
+		ci.Stock = domain.CheckStock(c, c.StockHeld(), goods[id])
 		r.Colonies = append(r.Colonies, ci)
 		r.Money.AddColony(c, hosted)
 		r.Money.Balances += balances
@@ -98,6 +106,14 @@ func (p *pgStore) checkIntegrity(ctx context.Context) (domain.IntegrityReport, e
 	colonies := idSet{}
 	colonies.add(ids...)
 	hosted := func(id string) bool { return colonies[id] }
+	held, err := p.stockHeld(ctx, tx)
+	if err != nil {
+		return r, err
+	}
+	goods, err := p.tradedGoods(ctx, tx)
+	if err != nil {
+		return r, err
+	}
 	docs, err := p.strings(ctx, tx, `SELECT doc::text FROM colonies ORDER BY id`)
 	if err != nil {
 		return r, err
@@ -107,12 +123,17 @@ func (p *pgStore) checkIntegrity(ctx context.Context) (domain.IntegrityReport, e
 		if err := json.Unmarshal([]byte(doc), &c); err != nil {
 			return r, err
 		}
+		ensureColonyMaps(&c)
+		if err := p.loadAssetTypes(ctx, tx, map[string]*domain.Colony{c.ID: &c}, ""); err != nil {
+			return r, err
+		}
 		v, err := verifyPGLedger(ctx, tx, c.ID)
 		if err != nil {
 			return r, err
 		}
 		ci := v.Finish(&c)
 		ci.Books = domain.CheckBooks(&c, balances[c.ID], escrow[c.ID])
+		ci.Stock = domain.CheckStock(&c, held[c.ID], goods[c.ID])
 		r.Colonies = append(r.Colonies, ci)
 		r.Money.AddColony(&c, hosted)
 	}

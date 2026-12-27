@@ -47,11 +47,13 @@ func acceptedAfterExpiry(t *domain.Trade, acceptedAt string) (bool, error) {
 }
 
 func isCancellable(t *domain.Trade) bool {
-	return t.Status == domain.StatusOffered || t.Status == domain.StatusAccepted
+	return t.Status == domain.StatusOffered || t.Status == domain.StatusAccepted || (t.Status == domain.StatusExpired && t.GoodsLocked)
 }
 
 // CancelTrade has two meanings, depending on whose record it is:
 //   - seller, offer still open: withdraw it and tell the buyer colony;
+//   - seller, offer expired but its goods still locked: release them, and refund
+//     an acceptance that arrives later;
 //   - buyer, payment in escrow: ask the seller colony for a refund. The buyer is
 //     NOT refunded here; only a signed refund does that. Calling it again repeats
 //     the request, which is safe.
@@ -62,7 +64,7 @@ func (s *Service) CancelTrade(token, tradeID, colonyID string, signed *domain.Si
 	if err != nil {
 		return domain.TradeView{}, err
 	}
-	return updateColony(s, token, colonyID, storage.Scope{Trades: []string{tradeID}}, func(state *domain.AppState, actor *domain.User, colony *domain.Colony) (domain.TradeView, error) {
+	return updateColony(s, token, colonyID, storage.Scope{Trades: []string{tradeID}, Stock: true}, func(state *domain.AppState, actor *domain.User, colony *domain.Colony) (domain.TradeView, error) {
 		if !domain.HasRole(actor, "super_admin") && !domain.HasRole(actor, "trader") {
 			return domain.TradeView{}, domain.Forbidden("trader role is required")
 		}
@@ -95,14 +97,19 @@ func withdrawOffer(actor *domain.User, colony *domain.Colony, trade *domain.Trad
 	if err != nil {
 		return err
 	}
+	expired := trade.Status == domain.StatusExpired
 	if err := domain.AdvanceTrade(trade, domain.StatusWithdrawn); err != nil {
 		return err
 	}
-	colony.Outbox = append(colony.Outbox, env)
-	if err := appendLedger(colony, "trade_offer_withdrawn", actor.ID, map[string]any{"trade_id": trade.ID, "envelope_id": env.ID}); err != nil {
+	details := map[string]any{"trade_id": trade.ID}
+	if !expired { // nobody can accept an expired offer any more, so there is nothing to tell
+		colony.Outbox = append(colony.Outbox, env)
+		details["envelope_id"] = env.ID
+	}
+	if err := appendLedger(colony, "trade_offer_withdrawn", actor.ID, details); err != nil {
 		return domain.InternalErr(err.Error())
 	}
-	return nil
+	return releaseGoods(colony, trade, actor.ID)
 }
 
 // DraftCancel returns the text to sign for asking the seller colony to cancel.
@@ -167,11 +174,13 @@ func requestCancel(actor *domain.User, colony *domain.Colony, trade *domain.Trad
 
 // SweepExpired closes open offers whose expiry has passed, on each side by
 // itself. It never touches a payment in escrow: that is resolved only by the
-// seller colony, never by a local timer. It returns the number of records closed.
+// seller colony, never by a local timer. Goods of an expired offer are released
+// once no acceptance can be credited any more. It returns the number of records
+// changed.
 func (s *Service) SweepExpired() (int, error) {
 	now := domain.NowFn()
 	due := func(t *domain.Trade) bool {
-		return (t.Status == domain.StatusOffered || t.Status == domain.StatusReceived) && isExpired(t, now)
+		return ((t.Status == domain.StatusOffered || t.Status == domain.StatusReceived) && isExpired(t, now)) || goodsOverdue(t, now)
 	}
 	open, err := s.dueTrades(now, due)
 	if err != nil {
@@ -204,10 +213,17 @@ func (s *Service) dueTrades(now time.Time, due func(*domain.Trade) bool) (map[st
 }
 
 func (s *Service) sweepColony(colonyID string, tradeIDs []string, due func(*domain.Trade) bool) (int, error) {
-	return storage.StoreUpdateScoped(s.store, storage.Scope{Colony: colonyID, Trades: tradeIDs}, func(state *domain.AppState) (int, error) {
+	return storage.StoreUpdateScoped(s.store, storage.Scope{Colony: colonyID, Trades: tradeIDs, Stock: true}, func(state *domain.AppState) (int, error) {
 		n, colony := 0, state.Colonies[colonyID]
 		for _, t := range state.Trades {
 			if colony == nil || !due(t) {
+				continue
+			}
+			if t.Status == domain.StatusExpired { // only its goods are due
+				if err := releaseGoods(colony, t, ""); err != nil {
+					return 0, err
+				}
+				n++
 				continue
 			}
 			if err := domain.AdvanceTrade(t, domain.StatusExpired); err != nil {

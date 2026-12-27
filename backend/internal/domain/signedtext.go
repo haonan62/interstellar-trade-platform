@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -70,10 +71,22 @@ type signedField struct {
 	number *int64
 }
 
+const offerOfGoods = "itp/offer/v3"
+
+// signedAs: an offer of goods from stock is a v3 text, which says exactly what
+// is sold. Anything else is an unlisted item with a free description (v2).
 func (p *OfferPayload) signedAs() (string, []signedField) {
-	return "itp/offer/v2", []signedField{
-		{name: "trade_id", text: &p.TradeID},
-		{name: "asset", text: &p.Asset},
+	purpose, item := "itp/offer/v2", []signedField{{name: "asset", text: &p.Asset}}
+	if g := p.Goods; g != nil {
+		purpose, item = offerOfGoods, []signedField{
+			{name: "asset_origin", text: &g.OriginColonyID},
+			{name: "asset_code", text: &g.Code},
+			{name: "asset_name", text: &g.Name},
+			{name: "asset_unit", text: &g.Unit},
+			{name: "quantity", number: &g.Quantity},
+		}
+	}
+	return purpose, slices.Concat([]signedField{{name: "trade_id", text: &p.TradeID}}, item, []signedField{
 		{name: "price", number: &p.Price},
 		{name: "seller_user_id", text: &p.SellerUserID},
 		{name: "seller_colony_id", text: &p.SellerColonyID},
@@ -83,6 +96,14 @@ func (p *OfferPayload) signedAs() (string, []signedField) {
 		{name: "created_at", text: &p.CreatedAt},
 		{name: "expires_at", text: &p.ExpiresAt},
 		{name: "settle_by", text: &p.SettleBy},
+	})
+}
+
+// prepare makes room for what a text of this purpose says.
+func (p *OfferPayload) prepare(purpose string) {
+	p.Goods = nil
+	if purpose == offerOfGoods {
+		p.Goods, p.Asset = &Goods{}, ""
 	}
 }
 
@@ -138,6 +159,10 @@ func RenderTerms(t SignedTerms) (string, error) {
 
 // ParseTerms reads a signed text into t. It accepts only what RenderTerms writes.
 func ParseTerms(text string, t SignedTerms) error {
+	if p, ok := t.(interface{ prepare(purpose string) }); ok {
+		first, _, _ := strings.Cut(text, "\n")
+		p.prepare(first)
+	}
 	purpose, fields := t.signedAs()
 	bad := BadRequest("the signed text is not a valid " + purpose)
 	if len(text) > maxSignedText {

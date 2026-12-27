@@ -344,13 +344,13 @@ func TestDeviceLimitAndHistory(t *testing.T) {
 	wantStatus(t, err, http.StatusNotFound, "revoking someone else's device")
 }
 
-func TestDeviceEndpoints(t *testing.T) {
-	f := newFixture(t)
+// http returns a function that sends a request to the API and reads the answer.
+func (f *fixture) http(t *testing.T) func(token, method, path string, body any, status int, out any) {
 	h := httpapi.NewAPI(f.svc, nil, "").Handler()
-	call := func(token, method, path string, body any, status int, out any) {
+	return func(token, method, path string, body any, status int, out any) {
 		t.Helper()
-		var rd *strings.Reader
-		if rd = strings.NewReader(""); body != nil {
+		rd := strings.NewReader("")
+		if body != nil {
 			rd = strings.NewReader(string(domain.MustJSON(body)))
 		}
 		r := httptest.NewRequest(method, path, rd)
@@ -366,6 +366,11 @@ func TestDeviceEndpoints(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestDeviceEndpoints(t *testing.T) {
+	f := newFixture(t)
+	call := f.http(t)
 	seller, buyer, d := f.login(t, "seller"), f.login(t, "buyer"), newDevice()
 	var dev domain.Device
 	call(seller, "POST", "/api/v1/auth/devices", deviceRequest(d, f.seller, "seller", "laptop"), 201, &dev)

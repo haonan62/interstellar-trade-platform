@@ -69,13 +69,22 @@ type MintRequest struct {
 	UserID   string `json:"user_id"`
 	Amount   int64  `json:"amount"`
 }
+type GoodsRequest struct {
+	// OriginColonyID is by default the seller's colony.
+	OriginColonyID string `json:"origin_colony_id,omitempty"`
+	Code           string `json:"code"`
+	Quantity       int64  `json:"quantity"`
+}
 type CreateOfferRequest struct {
 	SellerUserID string `json:"seller_user_id"`
 	// The buyer: username@colony, or the ID of a user on this server.
 	BuyerAddress string `json:"buyer_address,omitempty"`
 	BuyerUserID  string `json:"buyer_user_id,omitempty"`
-	Asset        string `json:"asset"`
-	Price        int64  `json:"price"`
+	// What is sold: a free description of an unlisted item, or goods from the
+	// seller's stock.
+	Asset string        `json:"asset,omitempty"`
+	Goods *GoodsRequest `json:"goods,omitempty"`
+	Price int64         `json:"price"`
 	// TTLSeconds optionally overrides the default 7-day offer lifetime.
 	TTLSeconds int64 `json:"ttl_seconds,omitempty"`
 	// SettleWithinSeconds overrides how long after the offer's expiry a timely

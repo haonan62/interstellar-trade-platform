@@ -7,6 +7,9 @@
 //   node scripts/sign-example.mjs accept trd_... ore 100     # what you expect to buy, and the price
 //   node scripts/sign-example.mjs cancel trd_...
 //
+// "ore" is an unlisted item, a mere description. Goods from stock are written as
+// ORIGIN_COLONY_ID/CODE:QUANTITY UNIT, for example "col_1/ORE:500 kg".
+//
 // ITP_TOTP is needed if the account uses two-factor authentication. Signing in
 // and registering each use up a code, so set ITP_TOKEN (a session token) as well
 // to register with a fresh one.
@@ -50,6 +53,18 @@ function check(text, purpose, expected) {
   }
 }
 
+// What the offer must say about the thing sold.
+function item(asset) {
+  const goods = asset.match(/^([^/]+)\/([A-Z0-9-]+):([1-9]\d*) (.+)$/)
+  if (!goods) return { request: { asset }, purpose: 'itp/offer/v2', terms: { asset } }
+  const [, origin, code, quantity, unit] = goods
+  return {
+    request: { goods: { origin_colony_id: origin, code, quantity: Number(quantity) } },
+    purpose: 'itp/offer/v3',
+    terms: { asset_origin: origin, asset_code: code, asset_unit: unit, quantity },
+  }
+}
+
 const actions = {
   async register(me, name) {
     // "wx": never overwrite a key.
@@ -59,15 +74,17 @@ const actions = {
   },
 
   async offer(me, buyer, asset, price) {
-    const { text } = await post('/trades/offers/draft', { seller_user_id: me.id, buyer_address: buyer, asset, price: Number(price) })
-    check(text, 'itp/offer/v2', { seller_user_id: me.id, buyer_username: buyer.slice(0, buyer.lastIndexOf('@')).toLowerCase(), asset, price })
+    const { request, purpose, terms } = item(asset)
+    const { text } = await post('/trades/offers/draft', { seller_user_id: me.id, buyer_address: buyer, ...request, price: Number(price) })
+    check(text, purpose, { ...terms, seller_user_id: me.id, buyer_username: buyer.slice(0, buyer.lastIndexOf('@')).toLowerCase(), price })
     return post('/trades/offers', { signed: signText(text) })
   },
 
   async accept(me, id, asset, price) {
     const { signed_offer: offer } = await get(`/trades/${id}?colony_id=${me.colony_id}`)
     if (!offer) throw new Error('this offer is from before signed texts; accept it in the web page')
-    check(offer.text, 'itp/offer/v2', { trade_id: id, asset, price })
+    const { purpose, terms } = item(asset)
+    check(offer.text, purpose, { ...terms, trade_id: id, price })
     const { text } = await post(`/trades/${id}/accept/draft`)
     check(text, 'itp/acceptance/v2', { trade_id: id, offer_sha256: createHash('sha256').update(offer.text).digest('hex'), price, buyer_user_id: me.id })
     return post(`/trades/${id}/accept`, { signed: signText(text) })

@@ -12,13 +12,16 @@ import (
 //	offered -> credited                       received -> accepted -> settled
 //	        -> refund_decided                                      -> refunded
 //	        -> withdrawn | expired | rejected received -> withdrawn | expired
-//	expired -> credited                       rejected (never a user here)
+//	expired -> credited | withdrawn           rejected (never a user here)
 //	withdrawn | expired | rejected -> refund_decided
 //
 // The SELLER colony is the sole authority on whether the buyer's payment was
 // consumed. The buyer colony never refunds on a timeout. An offer that expired
 // can still be credited: the acceptance may have been signed in time and
 // delayed on the way. See docs/colony-separation-design.md.
+//
+// An expired offer of goods can be withdrawn, because its goods stay locked for
+// such an acceptance until the settle-by date.
 //
 // Every change of Trade.Status MUST go through AdvanceTrade.
 const (
@@ -44,7 +47,7 @@ const (
 var TradeTransitions = map[string]map[string][]string{
 	SideSeller: {
 		StatusOffered:       {StatusCredited, StatusRefundDecided, StatusWithdrawn, StatusExpired, StatusRejected},
-		StatusExpired:       {StatusCredited, StatusRefundDecided},
+		StatusExpired:       {StatusCredited, StatusRefundDecided, StatusWithdrawn},
 		StatusWithdrawn:     {StatusRefundDecided},
 		StatusRejected:      {StatusRefundDecided},
 		StatusCredited:      {},

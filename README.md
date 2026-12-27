@@ -11,6 +11,7 @@ A full-stack proof-of-concept for delayed inter-colony digital trade: colonies h
 - Account lockout, optional TOTP MFA (required for admins on request), password reset, user deactivation, audit log
 - Colony-local balances and hash-chained ledgers, signed envelopes, async relay export/import
 - Trade state machine with expiry, cancel and refund; mint caps and optional dual control
+- Stock: asset types per colony and what each user holds of them; goods are locked when offered and change hands together with the payment
 - React 19 + Material UI console (routing, role-aware navigation, light/dark theme, dual-control approvals, MFA enrolment)
 - Prometheus metrics, JSON logs, health/readiness probes
 
@@ -196,6 +197,7 @@ Colonies      POST /colonies   /colonies/{id}/trust   /colonies/{id}/trust/revok
 Users         GET  /users      POST /users
               POST /users/{id}/active  /users/{id}/roles  /users/{id}/reset-password  /users/{id}/mfa/reset
 Money         POST /accounts/mint
+Stock         GET  /stock      POST /stock/add  /stock/remove  /stock/assign   /colonies/{id}/assets
 Trades        POST /trades/offers  /trades/{id}/accept  /trades/{id}/cancel  /trades/{id}/force-refund
 Approvals     GET  /approvals      POST /approvals/{id}/approve  /approvals/{id}/reject
 Relay         POST /relay/export   /relay/import
@@ -208,7 +210,7 @@ Relay         POST /relay/export   /relay/import
 - [docs/phase1-design.md](docs/phase1-design.md): trade rules, expiry/refund, ledger conservation
 - [docs/colony-separation-design.md](docs/colony-separation-design.md): how colonies stay independent: trade records, messages, decisions
 - [docs/signing-keys-design.md](docs/signing-keys-design.md): what signatures prove, signed texts, signing on the user's device
-- [docs/economy-design.md](docs/economy-design.md): credit limits, payments and statements between colonies, and the plan for assets
+- [docs/economy-design.md](docs/economy-design.md): credit limits, payments and statements between colonies, stock and trading it
 - [docs/phase3-design.md](docs/phase3-design.md): PostgreSQL, HA, backups and restore drill
 - [docs/phase4-design.md](docs/phase4-design.md): security hardening
 - [docs/phase5-design.md](docs/phase5-design.md): deployment and observability

@@ -41,10 +41,13 @@ func payloadOf[T any](t *testing.T, env *domain.Envelope) T {
 // add a new version.
 func TestSignedTextFormat(t *testing.T) {
 	offer := domain.OfferPayload{TradeID: "trd_1", Asset: `Fe <ore> & "Ü"=1`, Price: 100, SellerUserID: "usr_s", SellerColonyID: "col_e", BuyerUsername: "bob", BuyerColonyID: "col_m", CreatedAt: "2026-01-01T00:00:00Z", ExpiresAt: "2026-01-08T00:00:00Z", SettleBy: "2026-02-07T00:00:00Z"}
+	goods := offer
+	goods.Asset, goods.Goods = "", &domain.Goods{Asset: domain.Asset{OriginColonyID: "col_e", Code: "ORE", Name: "Iron ore", Unit: "kg"}, Quantity: 500}
 	for want, terms := range map[string]domain.SignedTerms{
-		"itp/offer/v2\ntrade_id=trd_1\nasset=Fe <ore> & \"Ü\"=1\nprice=100\nseller_user_id=usr_s\nseller_colony_id=col_e\nbuyer_user_id=\nbuyer_username=bob\nbuyer_colony_id=col_m\ncreated_at=2026-01-01T00:00:00Z\nexpires_at=2026-01-08T00:00:00Z\nsettle_by=2026-02-07T00:00:00Z": &offer,
-		"itp/acceptance/v2\ntrade_id=trd_1\noffer_sha256=ab\nprice=100\nseller_colony_id=col_e\nbuyer_user_id=usr_b\nbuyer_colony_id=col_m\naccepted_at=2026-01-02T00:00:00Z":                                                                                                          &domain.AcceptancePayload{TradeID: "trd_1", OfferSHA256: "ab", DebitAmount: 100, SellerColonyID: "col_e", BuyerUserID: "usr_b", BuyerColonyID: "col_m", AcceptedAt: "2026-01-02T00:00:00Z"},
-		"itp/cancel/v2\ntrade_id=trd_1\nseller_colony_id=col_e\nbuyer_user_id=usr_b\nbuyer_colony_id=col_m\nrequested_at=2026-01-03T00:00:00Z":                                                                                                                                         &domain.CancelPayload{TradeID: "trd_1", SellerColonyID: "col_e", BuyerUserID: "usr_b", BuyerColonyID: "col_m", RequestedAt: "2026-01-03T00:00:00Z"},
+		"itp/offer/v3\ntrade_id=trd_1\nasset_origin=col_e\nasset_code=ORE\nasset_name=Iron ore\nasset_unit=kg\nquantity=500\nprice=100\nseller_user_id=usr_s\nseller_colony_id=col_e\nbuyer_user_id=\nbuyer_username=bob\nbuyer_colony_id=col_m\ncreated_at=2026-01-01T00:00:00Z\nexpires_at=2026-01-08T00:00:00Z\nsettle_by=2026-02-07T00:00:00Z": &goods,
+		"itp/offer/v2\ntrade_id=trd_1\nasset=Fe <ore> & \"Ü\"=1\nprice=100\nseller_user_id=usr_s\nseller_colony_id=col_e\nbuyer_user_id=\nbuyer_username=bob\nbuyer_colony_id=col_m\ncreated_at=2026-01-01T00:00:00Z\nexpires_at=2026-01-08T00:00:00Z\nsettle_by=2026-02-07T00:00:00Z":                                                             &offer,
+		"itp/acceptance/v2\ntrade_id=trd_1\noffer_sha256=ab\nprice=100\nseller_colony_id=col_e\nbuyer_user_id=usr_b\nbuyer_colony_id=col_m\naccepted_at=2026-01-02T00:00:00Z":                                                                                                                                                                      &domain.AcceptancePayload{TradeID: "trd_1", OfferSHA256: "ab", DebitAmount: 100, SellerColonyID: "col_e", BuyerUserID: "usr_b", BuyerColonyID: "col_m", AcceptedAt: "2026-01-02T00:00:00Z"},
+		"itp/cancel/v2\ntrade_id=trd_1\nseller_colony_id=col_e\nbuyer_user_id=usr_b\nbuyer_colony_id=col_m\nrequested_at=2026-01-03T00:00:00Z":                                                                                                                                                                                                     &domain.CancelPayload{TradeID: "trd_1", SellerColonyID: "col_e", BuyerUserID: "usr_b", BuyerColonyID: "col_m", RequestedAt: "2026-01-03T00:00:00Z"},
 	} {
 		if got, err := domain.RenderTerms(terms); err != nil || got != want {
 			t.Errorf("got %q (%v)\nwant %q", got, err, want)
@@ -55,7 +58,15 @@ func TestSignedTextFormat(t *testing.T) {
 	if err := domain.ParseTerms(text, &back); err != nil || back != offer {
 		t.Fatalf("%+v %v", back, err)
 	}
+	goodsText, _ := domain.RenderTerms(&goods)
+	if err := domain.ParseTerms(goodsText, &back); err != nil || back.Asset != "" || !domain.SameGoods(back.Goods, goods.Goods) {
+		t.Fatalf("%+v %v", back, err)
+	}
+	if err := domain.ParseTerms(text, &back); err != nil || back.Goods != nil { // nothing is left over
+		t.Fatalf("%+v %v", back, err)
+	}
 	for name, bad := range map[string]string{
+		"v3 as v2":           strings.Replace(goodsText, "/v3", "/v2", 1),
 		"empty":              "",
 		"another purpose":    strings.Replace(text, "itp/offer/v2", "itp/cancel/v2", 1),
 		"another version":    strings.Replace(text, "/v2", "/v3", 1),

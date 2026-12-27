@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"maps"
 	"math"
 	"math/rand"
 	"slices"
@@ -16,7 +17,7 @@ func TestTransitionTable(t *testing.T) {
 	want := map[string]map[string]string{
 		domain.SideSeller: {
 			"offered":        "credited refund_decided withdrawn expired rejected",
-			"expired":        "credited refund_decided",
+			"expired":        "credited refund_decided withdrawn",
 			"withdrawn":      "refund_decided",
 			"rejected":       "refund_decided",
 			"credited":       "",
@@ -99,7 +100,7 @@ func propertyWalk(t *testing.T, setup func(*testing.T) *fixture) {
 		if testing.Short() || usingPG() {
 			return
 		}
-		for _, st := range []string{"offered/received", "offered/accepted", "expired/accepted", "withdrawn/accepted", "withdrawn/withdrawn", "expired/expired", "credited/accepted", "credited/settled", "refund_decided/accepted", "refund_decided/refunded", "force refund, then settled", "force refund, then refunded", "key confirmed", "credit limit reached", "payment made", "statement agrees", "statement incomplete"} {
+		for _, st := range []string{"offered/received", "offered/accepted", "expired/accepted", "withdrawn/accepted", "withdrawn/withdrawn", "expired/expired", "credited/accepted", "credited/settled", "refund_decided/accepted", "refund_decided/refunded", "force refund, then settled", "force refund, then refunded", "key confirmed", "credit limit reached", "payment made", "statement agrees", "statement incomplete", "stock added", "stock removed", "more removed than held", "goods locked", "goods sent", "goods received", "goods held by the colony", "goods assigned", "expired goods released", "more offered than held"} {
 			if covered[st] == 0 {
 				t.Errorf("property walk never reached %q; strengthen the walk", st)
 			}
@@ -117,6 +118,13 @@ func propertyWalk(t *testing.T, setup func(*testing.T) *fixture) {
 			var inflight []domain.Bundle // exported, not yet (fully) delivered
 			routes := [][2]string{{f.earth, f.mars}, {f.mars, f.earth}}
 
+			ore := service.StockRequest{ColonyID: f.earth, UserID: f.seller, Code: "ORE", Reason: "walk"}
+			ice := service.StockRequest{ColonyID: f.mars, UserID: f.buyer, Code: "ICE", Reason: "walk"}
+			for _, r := range []service.StockRequest{ore, ice} {
+				if _, err := f.at(r.ColonyID).svc.DefineAsset(f.at(r.ColonyID).admin, r.ColonyID, service.AssetTypeRequest{Code: r.Code, Name: r.Code, Unit: "kg"}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			claimed := int64(0)
 			check := func(step int, what string) {
 				total, mintedTotal := int64(0), int64(0)
@@ -149,6 +157,47 @@ func propertyWalk(t *testing.T, setup func(*testing.T) *fixture) {
 						if tr.InEscrow() {
 							escrow[tr.ColonyID] += tr.Price
 						}
+					}
+					// Goods: every colony's books balance, and across both, what was
+					// added and not removed is there exactly once.
+					sums, transit := map[string]map[string]domain.TradedGoods{f.earth: {}, f.mars: {}}, int64(0)
+					for _, tr := range s.Trades {
+						tr.CountGoods(sums[tr.ColonyID])
+						if tr.GoodsLocked && tr.Status != domain.StatusOffered && tr.Status != domain.StatusExpired {
+							t.Fatalf("seed %d step %d (%s): goods locked for a trade that is %s", seed, step, what, tr.Status)
+						}
+						if b := s.Trade(f.mars, tr.ID); tr.Goods != nil && tr.Status == domain.StatusCredited && b.Status == domain.StatusAccepted {
+							transit += tr.Goods.Quantity
+						}
+					}
+					there, entered := map[string]int64{ore.ColonyID + "/ORE": transit}, map[string]int64{}
+					for id, c := range s.Colonies {
+						held := c.StockHeld()
+						if b := domain.CheckStock(c, held, sums[id]); b.Problem != "" {
+							t.Fatalf("seed %d step %d (%s): %s %+v", seed, step, what, c.Name, b)
+						}
+						for key, a := range c.Assets {
+							there[key] += held[key] + a.Locked + a.ColonyHeld
+							entered[key] += a.Added - a.Removed
+							for what, n := range map[string]int64{"goods locked": a.Locked, "goods sent": a.Sent, "goods received": a.Received, "goods held by the colony": a.ColonyHeld} {
+								if n < 0 {
+									t.Fatalf("seed %d step %d: negative: %s", seed, step, what)
+								}
+								if n > 0 {
+									covered[what]++
+								}
+							}
+						}
+						for _, assets := range c.Stock {
+							for key, n := range assets {
+								if n < 0 {
+									t.Fatalf("seed %d step %d (%s): negative holding of %s", seed, step, what, key)
+								}
+							}
+						}
+					}
+					if !maps.Equal(there, entered) {
+						t.Fatalf("seed %d step %d (%s): goods there %v, entered %v", seed, step, what, there, entered)
 					}
 					for id, c := range s.Colonies {
 						sum := int64(0)
@@ -192,6 +241,10 @@ func propertyWalk(t *testing.T, setup func(*testing.T) *fixture) {
 				}
 			}
 
+			stockOf := func(colony, user, key string) (n int64) {
+				f.read(t, func(s *domain.AppState) { n = s.Colonies[colony].StockOf(user, key) })
+				return n
+			}
 			pick := func() string { return trades[rng.Intn(len(trades))] }
 			accepted := func() []string {
 				var ids []string
@@ -204,14 +257,31 @@ func propertyWalk(t *testing.T, setup func(*testing.T) *fixture) {
 				})
 				return ids
 			}
-			for step := 0; step < 400; step++ {
+			for step := 0; step < 480; step++ {
 				var what string
-				switch rng.Intn(15) {
+				switch rng.Intn(18) {
 				case 0:
 					what = "offer"
 					ttl := []int64{0, 60, 3600}[rng.Intn(3)]
 					req := f.offerRequest(int64(1 + rng.Intn(300)))
 					req.TTLSeconds = ttl
+					if rng.Intn(2) == 0 { // goods instead of an unlisted item
+						held := stockOf(f.earth, f.seller, f.earth+"/ORE")
+						req.Asset, req.Goods = "", &service.GoodsRequest{Code: "ORE", Quantity: 1 + rng.Int63n(held+held/8+1)}
+						if rng.Intn(3) != 0 {
+							req.Goods.Quantity = 1 + req.Goods.Quantity/8
+						}
+						if rng.Intn(3) == 0 {
+							req.SettleWithinSeconds = 1200
+						}
+						if req.Goods.Quantity > held {
+							if _, err := f.svc.CreateOffer(f.admin, req); err == nil {
+								t.Fatalf("seed %d step %d: sold %d of %d", seed, step, req.Goods.Quantity, held)
+							}
+							covered["more offered than held"]++
+							break
+						}
+					}
 					if tr, err := f.svc.CreateOffer(f.admin, req); err == nil {
 						trades = append(trades, tr.ID)
 					}
@@ -308,6 +378,57 @@ func propertyWalk(t *testing.T, setup func(*testing.T) *fixture) {
 					what = "statement"
 					r := routes[rng.Intn(2)]
 					_, _ = f.at(r[0]).svc.SendStatement(f.at(r[0]).admin, r[0], service.StatementRequest{PeerColonyID: r[1]})
+				case 15:
+					what = "stock"
+					r := []service.StockRequest{ore, ice}[rng.Intn(2)]
+					srv, held := f.at(r.ColonyID), stockOf(r.ColonyID, r.UserID, r.ColonyID+"/"+r.Code)
+					r.Quantity = 1 + rng.Int63n(100)
+					if rng.Intn(2) == 0 {
+						if _, err := srv.svc.AddStock(srv.admin, r); err != nil {
+							t.Fatal(err)
+						}
+						covered["stock added"]++
+						break
+					}
+					_, err := srv.svc.RemoveStock(srv.admin, r)
+					if (err == nil) != (r.Quantity <= held) {
+						t.Fatalf("seed %d step %d: removed %d of %d: %v", seed, step, r.Quantity, held, err)
+					}
+					if err != nil {
+						covered["more removed than held"]++
+						break
+					}
+					covered["stock removed"]++
+				case 16:
+					what = "assign"
+					var left int64
+					f.read(t, func(s *domain.AppState) {
+						if a := s.Colonies[f.mars].Assets[f.earth+"/ORE"]; a != nil {
+							left = a.ColonyHeld
+						}
+					})
+					if left > 0 {
+						if _, err := mars.svc.AssignStock(mars.admin, service.StockRequest{ColonyID: f.mars, UserID: f.buyer, OriginColonyID: f.earth, Code: "ORE", Quantity: 1 + rng.Int63n(left), Reason: "walk"}); err != nil {
+							t.Fatal(err)
+						}
+						covered["goods assigned"]++
+					}
+				case 17:
+					what = "release"
+					var expired []string
+					f.read(t, func(s *domain.AppState) {
+						for _, id := range trades {
+							if tr := s.Trade(f.earth, id); tr.Status == domain.StatusExpired && tr.GoodsLocked {
+								expired = append(expired, id)
+							}
+						}
+					})
+					if len(expired) > 0 {
+						if _, err := f.svc.CancelTrade(f.admin, expired[rng.Intn(len(expired))], f.earth, nil); err != nil {
+							t.Fatal(err)
+						}
+						covered["expired goods released"]++
+					}
 				case 11:
 					what = "keys"
 					r := routes[rng.Intn(2)]
@@ -354,6 +475,16 @@ func propertyWalk(t *testing.T, setup func(*testing.T) *fixture) {
 			}
 			f.wantNothingOpen(t)
 			f.checkPairs(t)
+			f.read(t, func(s *domain.AppState) { // everything sent has arrived
+				key := f.earth + "/ORE"
+				received := int64(0)
+				if a := s.Colonies[f.mars].Assets[key]; a != nil {
+					received = a.Received
+				}
+				if sent := s.Colonies[f.earth].Assets[key].Sent; sent != received {
+					t.Fatalf("seed %d: sent %d, received %d", seed, sent, received)
+				}
+			})
 			f.exchangeStatements(t)
 			for _, srv := range []*fixture{f, mars} {
 				if r := srv.integrity(t); !r.OK {

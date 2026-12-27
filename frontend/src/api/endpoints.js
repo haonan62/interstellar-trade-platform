@@ -58,6 +58,15 @@ export const api = {
   // 200 = minted, 202 = proposed (dual control)
   mint: (body) => request('/api/v1/accounts/mint', { method: 'POST', body }),
 
+  // stock: { assets, holdings }
+  stock: () => json('/api/v1/stock'),
+  // body: { code, name, unit }
+  defineAsset: (colonyId, body) => post(`/api/v1/colonies/${id(colonyId)}/assets`, body),
+  // body: { colony_id, user_id, origin_colony_id, code, quantity, reason }; 200 = changed, 202 = proposed (dual control)
+  addStock: (body) => request('/api/v1/stock/add', { method: 'POST', body }),
+  assignStock: (body) => request('/api/v1/stock/assign', { method: 'POST', body }),
+  removeStock: (body) => request('/api/v1/stock/remove', { method: 'POST', body }),
+
   // trades
   trades: () => json('/api/v1/trades'),
   // includes what the users signed

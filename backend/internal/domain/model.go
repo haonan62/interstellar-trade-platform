@@ -68,6 +68,10 @@ type Colony struct {
 	Held          []*HeldMessage `json:"held,omitempty"`
 	Ledger        []*LedgerEntry `json:"ledger"`
 	NextLedgerSeq int64          `json:"next_ledger_seq"`
+	// Assets are the kinds of goods in this colony's books, by Asset.Key. Stock is
+	// what each user holds of them: user ID, then asset key.
+	Assets map[string]*AssetType       `json:"assets,omitempty"`
+	Stock  map[string]map[string]int64 `json:"stock,omitempty"`
 	// LastLedgerHash lets appendLedger chain entries without holding the whole
 	// ledger in memory (the PostgreSQL store never loads it).
 	LastLedgerHash string `json:"last_ledger_hash,omitempty"`
@@ -142,7 +146,7 @@ type Session struct {
 type Trade struct {
 	ID                   string `json:"id"`
 	ColonyID             string `json:"colony_id"` // whose record this is
-	Asset                string `json:"asset"`
+	Asset                string `json:"asset"`     // for goods from stock, Goods.Label
 	Price                int64  `json:"price"`
 	SellerUserID         string `json:"seller_user_id"`
 	BuyerUserID          string `json:"buyer_user_id"` // empty until known if the offer went to a username
@@ -176,6 +180,11 @@ type Trade struct {
 	// ForceRefundedAt: the buyer got new money while the payment stays in
 	// escrow. A refund that arrives later cancels that mint.
 	ForceRefundedAt string `json:"force_refunded_at,omitempty"`
+	// Goods is what is sold from the seller's stock; nil for an unlisted item.
+	// GoodsLocked: the seller's colony has taken them out of the seller's holding
+	// and keeps them until the trade is decided. Only in the seller's record.
+	Goods       *Goods `json:"goods,omitempty"`
+	GoodsLocked bool   `json:"goods_locked,omitempty"`
 }
 
 // HeldMessage is a verified message that does not fit this colony's records,
@@ -302,6 +311,8 @@ type OfferPayload struct {
 	// BuyerUserID is empty and the buyer colony looks the name up.
 	BuyerUsername string      `json:"buyer_username,omitempty"`
 	Signed        *SignedText `json:"signed,omitempty"`
+	// Goods are read from the signed text and from nowhere else.
+	Goods *Goods `json:"-"`
 }
 
 // OfferWithdrawnPayload tells the buyer colony that the seller withdrew.
@@ -388,7 +399,7 @@ type RefundPayload struct {
 // PendingAction is a dual-control proposal: a different admin must approve it.
 type PendingAction struct {
 	ID          string `json:"id"`
-	Type        string `json:"type"` // mint | force_refund | policy | credit_limit | payment
+	Type        string `json:"type"` // mint | force_refund | policy | credit_limit | payment | stock_add | stock_remove | stock_assign
 	ColonyID    string `json:"colony_id"`
 	UserID      string `json:"user_id,omitempty"`
 	TradeID     string `json:"trade_id,omitempty"`
@@ -402,12 +413,14 @@ type PendingAction struct {
 	// A payment by a peer, see Amount and PeerColonyID.
 	PaymentKind string `json:"payment_kind,omitempty"`
 	Reference   string `json:"reference,omitempty"`
-	ProposedBy  string `json:"proposed_by"`
-	ProposedAt  string `json:"proposed_at"`
-	ExpiresAt   string `json:"expires_at"`
-	Status      string `json:"status"` // pending | approved | rejected
-	DecidedBy   string `json:"decided_by,omitempty"`
-	DecidedAt   string `json:"decided_at,omitempty"`
+	// Goods to add, remove or assign for UserID: Amount is the quantity, Reference the reason.
+	Asset      *Asset `json:"asset,omitempty"`
+	ProposedBy string `json:"proposed_by"`
+	ProposedAt string `json:"proposed_at"`
+	ExpiresAt  string `json:"expires_at"`
+	Status     string `json:"status"` // pending | approved | rejected
+	DecidedBy  string `json:"decided_by,omitempty"`
+	DecidedAt  string `json:"decided_at,omitempty"`
 }
 
 type EnvelopeSignable struct {
@@ -497,6 +510,40 @@ type AccountView struct {
 	Balance     int64  `json:"balance"`
 }
 
+// AssetView is an asset type in the books of one colony.
+type AssetView struct {
+	ColonyID   string `json:"colony_id"`
+	ColonyName string `json:"colony_name"`
+	Asset
+	OriginName string `json:"origin_name"`
+	Added      int64  `json:"added"`
+	Removed    int64  `json:"removed"`
+	Received   int64  `json:"received"`
+	Sent       int64  `json:"sent"`
+	// InStock is all there is in the colony, with what is locked for offers and
+	// what the colony itself holds.
+	InStock    int64 `json:"in_stock"`
+	Locked     int64 `json:"locked"`
+	ColonyHeld int64 `json:"colony_held"`
+}
+
+// StockView is what one user holds of an asset.
+type StockView struct {
+	ColonyID    string `json:"colony_id"`
+	ColonyName  string `json:"colony_name"`
+	UserID      string `json:"user_id"`
+	Username    string `json:"username"`
+	DisplayName string `json:"display_name"`
+	Asset
+	OriginName string `json:"origin_name"`
+	Quantity   int64  `json:"quantity"`
+}
+
+type StockList struct {
+	Assets   []AssetView `json:"assets"`
+	Holdings []StockView `json:"holdings"`
+}
+
 type TradeView struct {
 	ID                   string `json:"id"`
 	ColonyID             string `json:"colony_id"` // whose record this is
@@ -524,10 +571,18 @@ type TradeView struct {
 	RefundedAt           string `json:"refunded_at,omitempty"`
 	ForceRefundedAt      string `json:"force_refunded_at,omitempty"`
 	Reason               string `json:"reason,omitempty"`
+	// Goods from stock; empty for an unlisted item, which nobody keeps books of.
+	Goods       *GoodsView `json:"goods,omitempty"`
+	GoodsLocked bool       `json:"goods_locked,omitempty"`
 	// What the users signed; only when a single trade is requested.
 	SignedOffer      *SignedText    `json:"signed_offer,omitempty"`
 	SignedAcceptance *SignedText    `json:"signed_acceptance,omitempty"`
 	CreditWarning    *CreditWarning `json:"credit_warning,omitempty"`
+}
+
+type GoodsView struct {
+	Goods
+	OriginName string `json:"origin_name"` // empty if neither party's colony
 }
 
 // CreditWarning: with this trade, the buyer's colony would owe the seller's more

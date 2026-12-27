@@ -152,6 +152,9 @@ func (p *pgStore) persist(ctx context.Context, tx *sql.Tx, st *domain.AppState, 
 				}
 			}
 		}
+		if err := persistStock(ex, c, o); err != nil {
+			return err
+		}
 		for _, e := range c.Ledger {
 			if err := ex(`INSERT INTO ledger_entries (colony_id, seq, doc) VALUES ($1, $2, $3::json)`, cid, e.Seq, jsonOf(e)); err != nil {
 				return err

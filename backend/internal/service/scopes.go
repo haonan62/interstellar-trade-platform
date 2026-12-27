@@ -9,7 +9,7 @@ import (
 // envelope IDs (idempotency lookups) and every trade and user the payloads name.
 // Only those of the importing colony are loaded.
 func messageScope(messages ...*domain.Envelope) storage.Scope {
-	sc := storage.Scope{}
+	sc := storage.Scope{Stock: true} // a trade may move goods
 	for _, env := range messages {
 		if env == nil {
 			continue

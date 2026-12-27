@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { Button, Card, Divider, InputAdornment, Stack, Tab, Tabs, TextField, Tooltip } from '@mui/material'
+import { Button, Card, Divider, InputAdornment, Stack, Tab, Tabs, TextField, Tooltip, Typography } from '@mui/material'
 import AddOutlined from '@mui/icons-material/AddOutlined'
 import SearchOutlined from '@mui/icons-material/SearchOutlined'
 import SwapHorizOutlined from '@mui/icons-material/SwapHorizOutlined'
@@ -9,6 +9,7 @@ import CheckCircleOutline from '@mui/icons-material/CheckCircleOutline'
 import BlockOutlined from '@mui/icons-material/BlockOutlined'
 import UndoOutlined from '@mui/icons-material/UndoOutlined'
 import GavelOutlined from '@mui/icons-material/GavelOutlined'
+import LockOpenOutlined from '@mui/icons-material/LockOpenOutlined'
 import { api } from '../../api/endpoints'
 import { useAction, useTrade, useTrades, useUsers } from '../../api/queries'
 import { useSession } from '../../auth/SessionProvider'
@@ -21,6 +22,7 @@ import { QueryError } from '../../components/QueryState'
 import { useNotify } from '../../components/Notifications'
 import { COMPLETED_TRADE_STATUSES, OPEN_TRADE_STATUSES, tradeKey } from '../../lib/constants'
 import { formatAmount, formatRelative } from '../../lib/format'
+import { describeItem } from '../../lib/stock'
 import CreateOfferDialog from './CreateOfferDialog'
 import TradeDetailDrawer from './TradeDetailDrawer'
 import { acceptTrade, requestCancel } from './signedActions'
@@ -38,7 +40,7 @@ const FILTERS = {
 const ACTIONS = {
   accept: {
     title: 'Accept offer',
-    message: (t) => `Accept ${t.asset} for ${formatAmount(t.price)} credits? The amount moves into escrow until settlement.`,
+    message: (t) => `Accept ${describeItem(t)} for ${formatAmount(t.price)} credits? The amount moves into escrow until settlement.${t.goods ? ' You own the goods when the settlement arrives.' : ' No colony keeps track of an unlisted item or checks that it is delivered.'}`,
     label: 'Accept',
     signed: true,
     run: (t, user) => acceptTrade(user, t),
@@ -47,11 +49,19 @@ const ACTIONS = {
   withdraw: {
     title: 'Withdraw offer',
     message: (t) =>
-      `Withdraw the offer for ${t.asset}? If the buyer accepts before the withdrawal reaches their colony, they are refunded.`,
+      `Withdraw the offer for ${describeItem(t)}? If the buyer accepts before the withdrawal reaches their colony, they are refunded.`,
     label: 'Withdraw',
     danger: true,
     run: (t) => api.cancelTrade(t.id, t.colony_id),
     done: 'Offer withdrawn. Export a relay bundle to tell the buyer colony.',
+  },
+  release: {
+    title: 'Release goods',
+    message: (t) =>
+      `Put ${describeItem(t)} back into stock now? The offer has expired, but the buyer may have accepted in time and the message may still be on its way. If it arrives later, the buyer is refunded. Otherwise the goods are released by themselves after the settle-by date.`,
+    label: 'Release goods',
+    run: (t) => api.cancelTrade(t.id, t.colony_id),
+    done: 'The goods are back in stock.',
   },
   requestRefund: {
     title: 'Request cancellation',
@@ -66,7 +76,7 @@ const ACTIONS = {
   forceRefund: {
     title: 'Propose force refund',
     message: () =>
-      'Repay the buyer without the seller colony’s confirmation. A second administrator must approve. This is new money: it counts as a mint against this colony’s cap, and the payment stays in escrow. If the seller colony sends a refund later, that mint is cancelled.',
+      'Repay the buyer without the seller colony’s confirmation. A second administrator must approve. This is new money: it counts as a mint against this colony’s cap, and the payment stays in escrow. If the seller colony sends a refund later, that mint is cancelled. If goods arrive instead, they belong to this colony.',
     label: 'Propose refund',
     danger: true,
     run: (t) => api.forceRefund(t.id),
@@ -111,7 +121,7 @@ export default function TradesPage() {
     .filter(
       (t) =>
         !q ||
-        [t.asset, t.seller_name, t.buyer_name, t.seller_colony_name, t.buyer_colony_name, t.id].some((v) =>
+        [describeItem(t), t.seller_name, t.buyer_name, t.seller_colony_name, t.buyer_colony_name, t.id].some((v) =>
           String(v ?? '').toLowerCase().includes(q),
         ),
     )
@@ -135,6 +145,11 @@ export default function TradesPage() {
           Withdraw
         </Button>
       ),
+      a.release && (
+        <Button key="release" variant="outlined" size="small" onClick={() => ask('release', t)}>
+          Release goods
+        </Button>
+      ),
       a.requestRefund && (
         <Button key="refund" variant="outlined" size="small" onClick={() => ask('requestRefund', t)}>
           Request cancellation
@@ -149,7 +164,20 @@ export default function TradesPage() {
   }
 
   const columns = [
-    { field: 'asset', headerName: 'Asset', flex: 1, minWidth: 140, renderCell: ({ value }) => <strong>{value}</strong> },
+    {
+      field: 'asset',
+      headerName: 'Item',
+      flex: 1.2,
+      minWidth: 180,
+      renderCell: ({ row }) =>
+        row.goods ? (
+          <strong>{describeItem(row)}</strong>
+        ) : (
+          <span>
+            <strong>{row.asset}</strong> <Typography component="span" variant="caption" color="text.secondary">unlisted</Typography>
+          </span>
+        ),
+    },
     { field: 'seller', headerName: 'Seller', flex: 1.2, minWidth: 170, valueGetter: (_, r) => `${r.seller_name} · ${r.seller_colony_name}` },
     { field: 'buyer', headerName: 'Buyer', flex: 1.2, minWidth: 170, valueGetter: (_, r) => `${r.buyer_name} · ${r.buyer_colony_name}` },
     { field: 'price', headerName: 'Price', type: 'number', width: 110, valueFormatter: (v) => formatAmount(v) },
@@ -180,6 +208,7 @@ export default function TradesPage() {
         const items = []
         if (a.accept) items.push(<GridActionsCellItem key="a" icon={<CheckCircleOutline color="success" />} label="Accept" onClick={() => ask('accept', row)} />)
         if (a.withdraw) items.push(<GridActionsCellItem key="w" icon={<BlockOutlined />} label="Withdraw offer" onClick={() => ask('withdraw', row)} showInMenu />)
+        if (a.release) items.push(<GridActionsCellItem key="l" icon={<LockOpenOutlined />} label="Release goods" onClick={() => ask('release', row)} showInMenu />)
         if (a.requestRefund) items.push(<GridActionsCellItem key="r" icon={<UndoOutlined />} label="Request cancellation" onClick={() => ask('requestRefund', row)} showInMenu />)
         if (a.forceRefund) items.push(<GridActionsCellItem key="f" icon={<GavelOutlined />} label="Propose force refund" onClick={() => ask('forceRefund', row)} showInMenu />)
         return items
@@ -215,7 +244,7 @@ export default function TradesPage() {
             <Tab value="closed" label={`Closed (${counts.closed ?? 0})`} />
           </Tabs>
           <TextField
-            placeholder="Search asset, party or colony"
+            placeholder="Search item, party or colony"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             sx={{ maxWidth: { md: 300 }, pb: { xs: 1, md: 0 } }}

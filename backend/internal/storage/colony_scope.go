@@ -14,7 +14,7 @@ import (
 
 // check rejects scopes that would load other colonies' rows after all.
 func (sc Scope) check() error {
-	if sc.Colony != "" && (sc.All || len(sc.Colonies) > 0 || sc.UserColonies || sc.ColonyHeaders || sc.AllUsers || sc.AllActions || sc.TradesForActor > 0 || sc.AccountsLimit > 0 || sc.Counts || sc.Ledger != nil || sc.BundlesFrom != nil) {
+	if sc.Colony != "" && (sc.All || len(sc.Colonies) > 0 || sc.UserColonies || sc.ColonyHeaders || sc.AllUsers || sc.AllActions || sc.TradesForActor > 0 || sc.AccountsLimit > 0 || sc.StockLimit > 0 || sc.Counts || sc.Ledger != nil || sc.BundlesFrom != nil) {
 		return domain.InternalErr("scope: Colony cannot be combined with wider options")
 	}
 	return nil

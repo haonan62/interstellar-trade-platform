@@ -17,6 +17,9 @@ func readOffer(env *domain.Envelope) (domain.OfferPayload, error) {
 		return p, domain.BadRequest("invalid offer payload")
 	}
 	err := readSigned(p.Signed, &p, &p.TradeID)
+	if p.Goods != nil {
+		p.Asset = p.Goods.Label()
+	}
 	return p, err
 }
 

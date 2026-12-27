@@ -24,6 +24,13 @@ func VerifyStateIntegrity(st *domain.AppState) error {
 				return fmt.Errorf("colony %s: negative balance for %s", id, a.UserID)
 			}
 		}
+		for userID, assets := range st.Colonies[id].Stock {
+			for key, quantity := range assets {
+				if quantity < 0 {
+					return fmt.Errorf("colony %s: negative stock of %s for %s", id, key, userID)
+				}
+			}
+		}
 	}
 	return nil
 }

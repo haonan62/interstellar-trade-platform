@@ -195,6 +195,19 @@ func TestPG_ConstraintsEnforceInvariants(t *testing.T) {
 	if err := f.exec(t, `UPDATE accounts SET balance = -1 WHERE colony_id = $1 AND user_id = $2`, f.mars, f.buyer); err == nil {
 		t.Error("negative balance accepted by the database")
 	}
+	f.defineOre(t)
+	f.addOre(t, 5)
+	for _, q := range []string{
+		`UPDATE stock SET quantity = -1 WHERE colony_id = $1`,
+		`UPDATE stock SET code = 'ICE' WHERE colony_id = $1`, // no such type
+		`UPDATE asset_types SET removed = added + 1 WHERE colony_id = $1`,
+		`UPDATE asset_types SET locked = added + 1 WHERE colony_id = $1`,
+		`UPDATE asset_types SET sent = -1 WHERE colony_id = $1`,
+	} {
+		if err := f.exec(t, q, f.earth); err == nil {
+			t.Errorf("accepted by the database: %s", q)
+		}
+	}
 	if err := f.exec(t, `INSERT INTO ledger_entries (colony_id, seq, doc) VALUES ($1, 1, '{}')`, f.mars); err == nil {
 		t.Error("duplicate ledger sequence accepted")
 	}
@@ -279,6 +292,8 @@ func TestPG_MigrationFromStateFile(t *testing.T) {
 	done, _ := src.completeTrade(t, 120)
 	pending := src.acceptedTrade(t, 30) // escrowed trade must survive migration
 	_, _ = src.svc.Mint(src.admin, service.MintRequest{ColonyID: src.mars, UserID: src.buyer, Amount: 5})
+	src.defineOre(t)
+	src.addOre(t, 40)
 
 	st, err := storage.LoadStateFile(path)
 	if err != nil {
@@ -323,6 +338,13 @@ func TestPG_MigrationFromStateFile(t *testing.T) {
 	if _, err := svc.Mint(g.admin, service.MintRequest{ColonyID: g.mars, UserID: g.buyer, Amount: 1}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := svc.RemoveStock(g.admin, g.ore(15)); err != nil {
+		t.Fatal(err)
+	}
+	g.wantOre(t, 25, 40, 15)
+	if r := g.integrity(t); !r.OK {
+		t.Fatal(r.Err())
+	}
 }
 
 func TestMigrationRefusesCorruptedState(t *testing.T) {
@@ -334,5 +356,10 @@ func TestMigrationRefusesCorruptedState(t *testing.T) {
 	dst := newTestStore(t, "")
 	if err := dst.ImportState(context.Background(), st); err == nil {
 		t.Fatal("migrated a state that violates money conservation")
+	}
+	st.Colonies[f.mars].Accounts[f.buyer].Balance--
+	st.Colonies[f.mars].Stock = map[string]map[string]int64{f.buyer: {f.mars + "/ORE": 1}} // goods from nowhere
+	if err := dst.ImportState(context.Background(), st); err == nil {
+		t.Fatal("migrated a state with goods of an unknown type")
 	}
 }
