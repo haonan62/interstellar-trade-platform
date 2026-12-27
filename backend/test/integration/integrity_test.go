@@ -84,6 +84,11 @@ func TestIntegrityFindsEditedBalance(t *testing.T) {
 	if r.OK || r.Money.Problem == "" {
 		t.Fatalf("money from nowhere not detected: %+v", r.Money)
 	}
+	for _, c := range r.Colonies {
+		if (c.Books.Problem != "") != (c.ColonyID == f.mars) {
+			t.Fatalf("wrong colony's books blamed: %+v", r.Colonies)
+		}
+	}
 }
 
 func TestIntegrityFindsMissingLastEntry(t *testing.T) {

@@ -29,7 +29,14 @@ type StateCounts struct {
 type Meta struct {
 	CreatedAt string `json:"created_at"`
 	UpdatedAt string `json:"updated_at"`
+	// BooksVersion marks one-time corrections already applied to a state file
+	// (PostgreSQL uses schema_migrations). See CurrentBooksVersion.
+	BooksVersion int `json:"books_version,omitempty"`
 }
+
+// CurrentBooksVersion 1: an obligation is recorded by the buyer colony when it
+// imports the settlement, not by the seller colony when it credits.
+const CurrentBooksVersion = 1
 
 type Colony struct {
 	ID              string            `json:"id"`
@@ -49,7 +56,10 @@ type Colony struct {
 	NextLedgerSeq      int64               `json:"next_ledger_seq"`
 	// LastLedgerHash lets appendLedger chain entries without holding the whole
 	// ledger in memory (the PostgreSQL store never loads it).
-	LastLedgerHash string           `json:"last_ledger_hash,omitempty"`
+	LastLedgerHash string `json:"last_ledger_hash,omitempty"`
+	// NetClaims is what peers owe this colony (it credited their acceptances);
+	// NetObligations is what it owes peers (settlements it has imported). Each
+	// colony writes only its own.
 	NetObligations map[string]int64 `json:"net_obligations"`
 	NetClaims      map[string]int64 `json:"net_claims"`
 	// Supply policy. MintCap==0 means DefaultMintCap.

@@ -80,7 +80,7 @@ func (sc Scope) isAll() bool {
 
 func newEmptyState() *domain.AppState {
 	now := domain.NowUTC()
-	return &domain.AppState{Meta: domain.Meta{CreatedAt: now, UpdatedAt: now}, Colonies: map[string]*domain.Colony{}, Users: map[string]*domain.User{}, Sessions: map[string]*domain.Session{}, Trades: map[string]*domain.Trade{}, Bundles: map[string]*domain.Bundle{}, PendingActions: map[string]*domain.PendingAction{}}
+	return &domain.AppState{Meta: domain.Meta{CreatedAt: now, UpdatedAt: now, BooksVersion: domain.CurrentBooksVersion}, Colonies: map[string]*domain.Colony{}, Users: map[string]*domain.User{}, Sessions: map[string]*domain.Session{}, Trades: map[string]*domain.Trade{}, Bundles: map[string]*domain.Bundle{}, PendingActions: map[string]*domain.PendingAction{}}
 }
 
 func NewStore(path string) (*Store, error) {
@@ -106,6 +106,7 @@ func NewStore(path string) (*Store, error) {
 	normalizeRawPayloads(&state)
 	backfillMintedTotals(&state)
 	backfillLedgerHeads(&state)
+	upgradeBooks(&state)
 	st.state = &state
 	return st, nil
 }
@@ -124,6 +125,7 @@ func LoadStateFile(path string) (*domain.AppState, error) {
 	normalizeRawPayloads(&state)
 	backfillMintedTotals(&state)
 	backfillLedgerHeads(&state)
+	upgradeBooks(&state)
 	return &state, nil
 }
 
@@ -197,6 +199,21 @@ func backfillMintedTotals(s *domain.AppState) {
 			}
 		}
 	}
+}
+
+// upgradeBooks removes obligations that the seller colony recorded for
+// settlements the buyer colony has not imported yet; the import records them
+// now. Same as migration 003 for PostgreSQL.
+func upgradeBooks(s *domain.AppState) {
+	if s.Meta.BooksVersion >= domain.CurrentBooksVersion {
+		return
+	}
+	for _, t := range s.Trades {
+		if c := s.Colonies[t.BuyerColonyID]; c != nil && t.Status == domain.StatusSettlementPendingExport {
+			c.NetObligations[t.SellerColonyID] -= t.Price
+		}
+	}
+	s.Meta.BooksVersion = domain.CurrentBooksVersion
 }
 
 // normalizeRawPayloads restores the exact bytes of raw signed payloads. The

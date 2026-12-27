@@ -52,6 +52,14 @@ func IsEscrowed(status string) bool {
 	return status == StatusAcceptancePendingExport || status == StatusRefundPendingExport
 }
 
+// InBuyerEscrow reports whether the buyer's colony still holds the payment
+// according to its own books: from the debit until it imports the settlement or
+// refund. Unlike IsEscrowed it includes trades the seller colony has credited,
+// because the buyer colony cannot know that yet.
+func InBuyerEscrow(status string) bool {
+	return IsEscrowed(status) || status == StatusSettlementPendingExport
+}
+
 func TransitionAllowed(from, to string) bool {
 	for _, n := range TradeTransitions[from] {
 		if n == to {

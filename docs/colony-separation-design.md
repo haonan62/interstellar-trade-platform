@@ -1,6 +1,6 @@
-# Separating the colonies (design, not implemented)
+# Separating the colonies (design, partly implemented)
 
-Status: proposal, 2026-12-27. The four decisions at the end need an answer before step 3 starts; steps 1 and 2 do not depend on them.
+Status: step 1 is implemented; the rest is a proposal (2026-12-27). The four decisions at the end need an answer before step 3 starts; step 2 does not depend on them.
 
 ## Problem
 
@@ -11,7 +11,7 @@ The product promises that colonies share nothing except signed bundles. In the c
 | One trade record for both sides | `trades` table, `AppState.Trades` | Accepting, cancelling or expiring on one side is visible on the other at once. A seller's cancel instantly blocks the buyer. |
 | One user table | `importOffer`, `importAcceptance`, `importCancel` | The receiving colony looks up the sender's public key itself; the bundle does not carry it. |
 | Peer's trust list and key | `requireMutualTrust`, `TrustPeer` | A colony reads its peer's settings directly. |
-| Peer's books | `importAcceptance` writes `source.NetObligations` | The seller colony edits the buyer colony's accounts. |
+| Peer's books (fixed in step 1) | `importAcceptance` wrote `source.NetObligations` | The seller colony edited the buyer colony's accounts. |
 | Force refund | `applyRefund` | It is safe today only because the shared status stops the seller colony from crediting afterwards. With separate records, the same action would create money. |
 
 ## Target
@@ -53,7 +53,7 @@ balances + own escrow = minted + claims on peers - obligations to peers
 | Settlement imported | | escrow -P, obligation +P |
 | Refund imported | | escrow -P, balance +P |
 
-The obligation moves to the settlement import, so the buyer colony records it itself. Between two colonies, claims minus obligations equals the settlements still in transit. The integrity check then reports this per colony, and the platform-wide total remains only where one server hosts every colony.
+The obligation is recorded at the settlement import, by the buyer colony itself. Between two colonies, claims minus obligations equals the settlements still in transit. The integrity check reports this per colony, and the platform-wide total remains only where one server hosts every colony.
 
 ## Messages
 
@@ -72,7 +72,7 @@ One transaction, while both sides are still in one database. The integrity check
 | `offer_pending_export` | offered | none |
 | `offer_received` | offered | received |
 | `acceptance_pending_export` | offered | accepted |
-| `settlement_pending_export` | credited | accepted; remove P from the buyer colony's obligations |
+| `settlement_pending_export` | credited | accepted (obligations were already corrected in step 1) |
 | `completed` | credited | settled |
 | `refund_pending_export` | refund_decided | accepted |
 | `refunded` | refund_decided | refunded |
@@ -82,7 +82,7 @@ A force-refunded trade needs care: its acceptance may still be waiting for expor
 
 ## Steps, one pull request each
 
-1. **Local books.** Record the obligation at settlement import; check the per-colony equation in the integrity check and the random-operations test.
+1. **Local books (done).** Record the obligation at settlement import; check the per-colony equation in the integrity check and the random-operations test.
 2. **Self-contained messages.** Carry public keys; set up trust with colony cards.
 3. **Separate trade records.** The two state machines, `offer_withdrawn`, held messages, the migration and the new force refund. This is the largest and riskiest step.
 4. **Enforce it.** Handlers receive one colony instead of the whole state; add the two-server test. Imports then lock one colony instead of two.

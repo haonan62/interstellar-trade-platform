@@ -493,10 +493,6 @@ func importAcceptance(state *domain.AppState, source, target *domain.Colony, env
 	if err != nil {
 		return nil, false, err
 	}
-	newObligations, err := domain.AddChecked(source.NetObligations[target.ID], trade.Price)
-	if err != nil {
-		return nil, false, err
-	}
 	settledAt := domain.NowUTC()
 	settlementPayload := domain.SettlementPayload{TradeID: trade.ID, SellerUserID: seller.ID, SellerColonyID: target.ID, CreditAmount: trade.Price, AcceptedFromColony: source.ID, SettledAt: settledAt}
 	settlementEnvID, err := domain.NewID("env")
@@ -513,7 +509,6 @@ func importAcceptance(state *domain.AppState, source, target *domain.Colony, env
 	}
 	sellerAcc.Balance = newBalance
 	target.NetClaims[source.ID] = newClaims
-	source.NetObligations[target.ID] = newObligations
 	trade.AcceptedAt = payload.AcceptedAt
 	trade.AcceptanceEnvelopeID = env.ID
 	trade.BuyerSignature = payload.BuyerSignature
@@ -539,10 +534,17 @@ func importSettlement(state *domain.AppState, source, target *domain.Colony, env
 		trade.BuyerColonyID != target.ID || trade.SellerColonyID != source.ID || trade.Price != payload.CreditAmount {
 		return nil, false, domain.BadRequest("settlement payload does not match trade")
 	}
+	newObligations, err := domain.AddChecked(target.NetObligations[source.ID], trade.Price)
+	if err != nil {
+		return nil, false, err
+	}
 	applied, err := domain.StepTrade(trade, domain.StatusSettlementPendingExport, domain.StatusCompleted)
 	if err != nil || !applied {
 		return trade, false, err
 	}
+	// The payment leaves this colony's escrow and becomes a debt to the seller's
+	// colony, which recorded the matching claim when it credited the seller.
+	target.NetObligations[source.ID] = newObligations
 	trade.SettledAt = payload.SettledAt
 	trade.CompletedAt = domain.NowUTC()
 	trade.SettlementEnvelopeID = env.ID

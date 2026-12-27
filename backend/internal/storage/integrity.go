@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"strings"
 	"time"
 
 	"interstellar-trade-platform/backend/internal/domain"
@@ -29,6 +30,15 @@ func (s *Store) CheckIntegrity(ctx context.Context) (domain.IntegrityReport, err
 
 func stateIntegrity(st *domain.AppState) domain.IntegrityReport {
 	r := domain.IntegrityReport{CheckedAt: domain.NowUTC(), Colonies: []domain.ColonyIntegrity{}, Money: &domain.MoneyIntegrity{}}
+	escrow := map[string]int64{}
+	for _, t := range st.Trades {
+		if domain.IsEscrowed(t.Status) {
+			r.Money.Escrow += t.Price
+		}
+		if domain.InBuyerEscrow(t.Status) {
+			escrow[t.BuyerColonyID] += t.Price
+		}
+	}
 	for _, id := range sortedKeys(st.Colonies) {
 		c := st.Colonies[id]
 		v := domain.NewLedgerVerifier(id)
@@ -37,16 +47,15 @@ func stateIntegrity(st *domain.AppState) domain.IntegrityReport {
 				break
 			}
 		}
-		r.Colonies = append(r.Colonies, v.Finish(c))
-		r.Money.Minted += c.MintedTotal
+		balances := int64(0)
 		for _, a := range c.Accounts {
-			r.Money.Balances += a.Balance
+			balances += a.Balance
 		}
-	}
-	for _, t := range st.Trades {
-		if domain.IsEscrowed(t.Status) {
-			r.Money.Escrow += t.Price
-		}
+		ci := v.Finish(c)
+		ci.Books = domain.CheckBooks(c, balances, escrow[id])
+		r.Colonies = append(r.Colonies, ci)
+		r.Money.Minted += c.MintedTotal
+		r.Money.Balances += balances
 	}
 	r.Money.Check()
 	r.Finish()
@@ -63,6 +72,25 @@ func (p *pgStore) checkIntegrity(ctx context.Context) (domain.IntegrityReport, e
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	balances, err := p.sums(ctx, tx, `SELECT colony_id, sum(balance)::bigint FROM accounts GROUP BY colony_id`)
+	if err != nil {
+		return r, err
+	}
+	byStatus, err := p.sums(ctx, tx, `SELECT status || ' ' || buyer_colony_id, sum((doc->>'price')::bigint)::bigint FROM trades WHERE status IN ($1, $2, $3) GROUP BY status, buyer_colony_id`,
+		domain.StatusAcceptancePendingExport, domain.StatusRefundPendingExport, domain.StatusSettlementPendingExport)
+	if err != nil {
+		return r, err
+	}
+	escrow := map[string]int64{}
+	for k, v := range byStatus {
+		status, colonyID, _ := strings.Cut(k, " ")
+		if domain.IsEscrowed(status) {
+			r.Money.Escrow += v
+		}
+		if domain.InBuyerEscrow(status) {
+			escrow[colonyID] += v
+		}
+	}
 	docs, err := p.strings(ctx, tx, `SELECT doc::text FROM colonies ORDER BY id`)
 	if err != nil {
 		return r, err
@@ -76,18 +104,36 @@ func (p *pgStore) checkIntegrity(ctx context.Context) (domain.IntegrityReport, e
 		if err != nil {
 			return r, err
 		}
-		r.Colonies = append(r.Colonies, v.Finish(&c))
+		ci := v.Finish(&c)
+		ci.Books = domain.CheckBooks(&c, balances[c.ID], escrow[c.ID])
+		r.Colonies = append(r.Colonies, ci)
 		r.Money.Minted += c.MintedTotal
 	}
-	err = tx.QueryRowContext(ctx, `SELECT (SELECT COALESCE(sum(balance), 0)::bigint FROM accounts),
-		(SELECT COALESCE(sum((doc->>'price')::bigint), 0)::bigint FROM trades WHERE doc->>'status' IN ($1, $2))`,
-		domain.StatusAcceptancePendingExport, domain.StatusRefundPendingExport).Scan(&r.Money.Balances, &r.Money.Escrow)
-	if err != nil {
-		return r, err
+	for _, v := range balances {
+		r.Money.Balances += v
 	}
 	r.Money.Check()
 	r.Finish()
 	return r, nil
+}
+
+// sums runs a query returning (key, bigint) rows.
+func (p *pgStore) sums(ctx context.Context, tx *sql.Tx, q string, args ...any) (map[string]int64, error) {
+	rows, err := tx.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := map[string]int64{}
+	for rows.Next() {
+		var k string
+		var v int64
+		if err := rows.Scan(&k, &v); err != nil {
+			return nil, err
+		}
+		out[k] = v
+	}
+	return out, rows.Err()
 }
 
 func verifyPGLedger(ctx context.Context, tx *sql.Tx, colonyID string) (*domain.LedgerVerifier, error) {
