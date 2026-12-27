@@ -119,13 +119,14 @@ type histogram struct {
 type Metrics struct {
 	mu       sync.Mutex
 	counters map[string]float64
+	gauges   map[string]float64
 	hists    map[string]*histogram
 	inflight atomic.Int64
 	start    time.Time
 }
 
 func NewMetrics() *Metrics {
-	return &Metrics{counters: map[string]float64{}, hists: map[string]*histogram{}, start: time.Now()}
+	return &Metrics{counters: map[string]float64{}, gauges: map[string]float64{}, hists: map[string]*histogram{}, start: time.Now()}
 }
 
 func labelPairs(kv []string) string {
@@ -150,6 +151,13 @@ func (m *Metrics) Inc(name string, kv ...string) {
 	}
 	m.mu.Lock()
 	m.counters[name+labelPairs(kv)]++
+	m.mu.Unlock()
+}
+
+// Set sets an unlabelled gauge.
+func (m *Metrics) Set(name string, v float64) {
+	m.mu.Lock()
+	m.gauges[name] = v
 	m.mu.Unlock()
 }
 
@@ -191,6 +199,14 @@ func (m *Metrics) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
 			lastName = name
 		}
 		fmt.Fprintf(&sb, "%s %g\n", k, m.counters[k])
+	}
+	gkeys := make([]string, 0, len(m.gauges))
+	for k := range m.gauges {
+		gkeys = append(gkeys, k)
+	}
+	sort.Strings(gkeys)
+	for _, k := range gkeys {
+		fmt.Fprintf(&sb, "# TYPE %s gauge\n%s %.0f\n", k, k, m.gauges[k])
 	}
 	hkeys := make([]string, 0, len(m.hists))
 	for k := range m.hists {

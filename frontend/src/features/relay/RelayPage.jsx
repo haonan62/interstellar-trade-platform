@@ -208,6 +208,7 @@ function ImportCard({ targets }) {
             <Alert severity="success">
               Imported {result.imported_count} message(s)
               {result.skipped_duplicates ? `, skipped ${result.skipped_duplicates} duplicate(s)` : ''}
+              {result.refused_offers ? `, refused ${result.refused_offers} offer(s) because trust was revoked` : ''}
               {result.generated_outbox ? `; ${result.generated_outbox} reply message(s) are now waiting for export` : ''}.
             </Alert>
           )}

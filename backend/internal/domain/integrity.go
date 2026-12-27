@@ -1,0 +1,111 @@
+package domain
+
+import (
+	"encoding/json"
+	"fmt"
+)
+
+// IntegrityReport is the result of re-verifying every ledger and the money
+// supply. Hash chains are not keyed: they expose corruption and careless edits,
+// not an attacker with write access who recomputes the whole chain.
+type IntegrityReport struct {
+	CheckedAt string            `json:"checked_at"`
+	OK        bool              `json:"ok"`
+	Colonies  []ColonyIntegrity `json:"colonies"`
+	Money     *MoneyIntegrity   `json:"money,omitempty"`
+}
+
+type ColonyIntegrity struct {
+	ColonyID string `json:"colony_id"`
+	Entries  int64  `json:"entries"` // verified, up to the first problem
+	Problem  string `json:"problem,omitempty"`
+}
+
+// MoneyIntegrity checks balances + escrow == minted across all colonies.
+type MoneyIntegrity struct {
+	Balances int64  `json:"balances"`
+	Escrow   int64  `json:"escrow"`
+	Minted   int64  `json:"minted"`
+	Problem  string `json:"problem,omitempty"`
+}
+
+func (m *MoneyIntegrity) Check() {
+	if m.Balances+m.Escrow != m.Minted {
+		m.Problem = fmt.Sprintf("conservation violated: balances %d + escrow %d != minted %d", m.Balances, m.Escrow, m.Minted)
+	}
+}
+
+// Finish sets OK from the individual results.
+func (r *IntegrityReport) Finish() {
+	r.OK = r.Money == nil || r.Money.Problem == ""
+	for _, c := range r.Colonies {
+		r.OK = r.OK && c.Problem == ""
+	}
+}
+
+// Err returns the first problem, or nil.
+func (r *IntegrityReport) Err() error {
+	for _, c := range r.Colonies {
+		if c.Problem != "" {
+			return fmt.Errorf("colony %s: %s", c.ColonyID, c.Problem)
+		}
+	}
+	if r.Money != nil && r.Money.Problem != "" {
+		return fmt.Errorf("%s", r.Money.Problem)
+	}
+	return nil
+}
+
+// LedgerVerifier checks one colony's ledger entry by entry, so callers can
+// stream it.
+type LedgerVerifier struct {
+	colonyID string
+	seq      int64
+	prev     string
+	minted   int64
+	problem  string
+}
+
+func NewLedgerVerifier(colonyID string) *LedgerVerifier { return &LedgerVerifier{colonyID: colonyID} }
+
+// Add verifies the next entry and reports whether to continue.
+func (v *LedgerVerifier) Add(e *LedgerEntry) bool {
+	switch {
+	case v.problem != "":
+	case e.Seq != v.seq+1:
+		v.problem = fmt.Sprintf("ledger entry %d has seq %d (gap or reorder)", v.seq+1, e.Seq)
+	case e.ColonyID != v.colonyID:
+		v.problem = fmt.Sprintf("ledger seq %d belongs to colony %s", e.Seq, e.ColonyID)
+	case e.PrevHash != v.prev:
+		v.problem = fmt.Sprintf("ledger seq %d breaks the hash chain", e.Seq)
+	case HashLedgerEntry(e.Seq, e.ColonyID, e.Time, e.Type, e.ActorUserID, e.Payload, e.PrevHash) != e.Hash:
+		v.problem = fmt.Sprintf("ledger seq %d has a wrong hash", e.Seq)
+	default:
+		v.seq, v.prev = e.Seq, e.Hash
+		if e.Type == "funds_minted" {
+			var p struct {
+				Amount int64 `json:"amount"`
+			}
+			if json.Unmarshal(e.Payload, &p) == nil {
+				v.minted += p.Amount
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// Finish compares the ledger with the colony's own counters.
+func (v *LedgerVerifier) Finish(c *Colony) ColonyIntegrity {
+	if v.problem == "" {
+		switch {
+		case c.NextLedgerSeq != v.seq:
+			v.problem = fmt.Sprintf("next_ledger_seq %d != ledger length %d", c.NextLedgerSeq, v.seq)
+		case c.LastLedgerHash != v.prev:
+			v.problem = "last_ledger_hash does not match the last ledger entry"
+		case c.MintedTotal != v.minted:
+			v.problem = fmt.Sprintf("minted_total %d != %d minted according to the ledger", c.MintedTotal, v.minted)
+		}
+	}
+	return ColonyIntegrity{ColonyID: v.colonyID, Entries: v.seq, Problem: v.problem}
+}

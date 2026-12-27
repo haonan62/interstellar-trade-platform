@@ -303,7 +303,8 @@ func (s *Service) ImportBundle(token string, req ImportBundleRequest) (ImportBun
 		if source == nil {
 			return ImportBundleResult{}, domain.NotFound("source colony not found")
 		}
-		if target.TrustedColonies[source.ID] != source.PublicKey {
+		trusted := trusts(target, source)
+		if !trusted && target.RevokedColonies[source.ID] != source.PublicKey {
 			return ImportBundleResult{}, domain.Forbidden("target colony does not trust the source colony")
 		}
 		result := ImportBundleResult{BundleID: req.Bundle.ID, ProcessedTypes: []string{}, Trades: []domain.TradeView{}}
@@ -321,6 +322,12 @@ func (s *Service) ImportBundle(token string, req ImportBundleRequest) (ImportBun
 			}
 			if err := verifyEnvelope(source, env); err != nil {
 				return ImportBundleResult{}, domain.BadRequest(fmt.Sprintf("invalid envelope %s: %v", env.ID, err))
+			}
+			if env.Type == "offer" && !trusted {
+				// Skipped, not failed: the rest of the bundle may carry refunds.
+				// Not marked as processed, so it can be imported if trust returns.
+				result.RefusedOffers++
+				continue
 			}
 			trade, kind, applied, err := importEnvelope(state, source, target, env)
 			if err != nil {
@@ -342,7 +349,7 @@ func (s *Service) ImportBundle(token string, req ImportBundleRequest) (ImportBun
 		result.GeneratedOutbox = len(target.Outbox) - generatedBefore
 		// The bundle itself is not stored: its ID is chosen by the caller, and
 		// stored bundles are what the source colony re-downloads.
-		if err := appendLedger(target, "bundle_imported", actor.ID, map[string]any{"bundle_id": req.Bundle.ID, "from_colony_id": source.ID, "imported_count": result.ImportedCount, "skipped_duplicates": result.SkippedDuplicates}); err != nil {
+		if err := appendLedger(target, "bundle_imported", actor.ID, map[string]any{"bundle_id": req.Bundle.ID, "from_colony_id": source.ID, "imported_count": result.ImportedCount, "skipped_duplicates": result.SkippedDuplicates, "refused_offers": result.RefusedOffers}); err != nil {
 			return ImportBundleResult{}, domain.InternalErr(err.Error())
 		}
 		return result, nil
@@ -460,6 +467,9 @@ func importAcceptance(state *domain.AppState, source, target *domain.Colony, env
 		}
 		if late {
 			return decideRefund(source, target, trade, env, "acceptance arrived after offer expiry")
+		}
+		if !trusts(target, source) { // take on no new claims against this peer
+			return decideRefund(source, target, trade, env, "trust was revoked before the acceptance arrived")
 		}
 	case domain.StatusExpired, domain.StatusCancelled:
 		// The buyer was debited (AcceptanceEnvelopeID is only set by the buyer

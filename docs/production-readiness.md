@@ -30,7 +30,7 @@ Verification scope: unit/integration tests with `-race` on the file store and on
 ## Remaining risks, highest first
 
 1. **Plaintext private keys and MFA secrets in the database/state file**, and the server signs on behalf of users and colonies: a database or server compromise lets an attacker forge any trade. Signatures give no non-repudiation. (Phase 2 / KMS.)
-2. **Single trust domain**: one process, one database, one operator. There is no real independence between colonies.
+2. **Single trust domain**: one process, one database, one operator. There is no real independence between colonies. Plan: [colony-separation-design.md](colony-separation-design.md).
 3. **Recovery is untested at scale**: logical backups only, RPO = backup interval, no PITR, no off-host copy automation, no measured RTO.
 4. **No alerting**: metrics and audit logs exist, but nothing watches them.
 5. **Login lockout can be abused for denial of service** against a known username; mitigation is admin reset plus nginx IP limits.

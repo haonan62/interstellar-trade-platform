@@ -38,6 +38,41 @@ func envOr(key, def string) string {
 	return def
 }
 
+func envDuration(key string, def time.Duration) time.Duration {
+	v := os.Getenv(key)
+	if v == "" {
+		return def
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d < 0 {
+		fatal("invalid duration", "variable", key, "value", v)
+	}
+	return d
+}
+
+// checkIntegrity runs one verification and reports it to logs and metrics. A
+// problem never stops the server: an operator has to decide what to do.
+func checkIntegrity(ctx context.Context, svc *service.Service, m *httpapi.Metrics) {
+	start := time.Now()
+	r, err := svc.RunIntegrityCheck(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			slog.Error("integrity check could not run", "error", err.Error())
+			m.Inc("itp_integrity_check_errors_total")
+		}
+		return
+	}
+	ok := 0.0
+	if r.OK {
+		ok = 1
+		slog.Info("integrity check passed", "colonies", len(r.Colonies), "duration_ms", time.Since(start).Milliseconds())
+	} else {
+		slog.Error("INTEGRITY CHECK FAILED", "first_problem", r.Err().Error(), "report", r)
+	}
+	m.Set("itp_integrity_ok", ok)
+	m.Set("itp_integrity_last_check_timestamp_seconds", float64(time.Now().Unix()))
+}
+
 func fatal(msg string, args ...any) {
 	slog.Error(msg, args...)
 	os.Exit(1)
@@ -79,6 +114,7 @@ func main() {
 	metricsAddr := flag.String("metrics-addr", os.Getenv("METRICS_ADDR"), "listen address for /metrics (empty = disabled); keep it off the public network")
 	healthcheck := flag.Bool("healthcheck", false, "probe http://127.0.0.1:<port>/api/v1/readyz and exit 0/1 (container HEALTHCHECK)")
 	showVersion := flag.Bool("version", false, "print the version and exit")
+	integrityEvery := flag.Duration("integrity-interval", envDuration("INTEGRITY_INTERVAL", time.Hour), "how often to re-verify all ledgers and money totals, first at start-up (0 = never)")
 	flag.Parse()
 
 	if *showVersion {
@@ -154,6 +190,21 @@ func main() {
 			}
 		}
 	}()
+
+	if *integrityEvery > 0 {
+		go func() {
+			t := time.NewTicker(*integrityEvery)
+			defer t.Stop()
+			for {
+				checkIntegrity(ctx, svc, api.Metrics())
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+				}
+			}
+		}()
+	}
 
 	if *metricsAddr != "" {
 		go func() {

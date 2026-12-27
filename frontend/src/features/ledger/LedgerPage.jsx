@@ -4,7 +4,7 @@ import { Alert, Box, Card, Dialog, DialogContent, DialogTitle, Divider, MenuItem
 import ReceiptLongOutlined from '@mui/icons-material/ReceiptLongOutlined'
 import VerifiedOutlined from '@mui/icons-material/VerifiedOutlined'
 import ReportProblemOutlined from '@mui/icons-material/ReportProblemOutlined'
-import { useColonies, useDirectory, useLedger } from '../../api/queries'
+import { useColonies, useDirectory, useIntegrity, useLedger } from '../../api/queries'
 import { useSession } from '../../auth/SessionProvider'
 import PageHeader from '../../components/PageHeader'
 import DataTable from '../../components/DataTable'
@@ -18,8 +18,8 @@ const TYPE_TONE = { mint: 'success', trade_settled: 'success', trade_completed: 
 const toneFor = (type) => TYPE_TONE[type] ?? (type?.includes('refund') || type?.includes('cancel') ? 'warning' : 'primary')
 
 // chainBreaks returns the seqs whose prev_hash does not match the previous
-// entry's hash within the loaded page. The server verifies the full hashes;
-// this only flags gaps visible in what was fetched.
+// entry's hash within the loaded page. The full hashes are verified by the
+// server's periodic integrity check (useIntegrity).
 function chainBreaks(entries) {
   const out = new Set()
   for (let i = 1; i < entries.length; i++) {
@@ -35,6 +35,8 @@ export default function LedgerPage() {
   const [params, setParams] = useSearchParams()
   const colonyId = params.get('colony') || user?.colony_id || colonies.data?.[0]?.id || ''
   const ledger = useLedger(colonyId)
+  const integrity = useIntegrity()
+  const verdict = integrity.data?.colonies?.find((c) => c.colony_id === colonyId)
   const [open, setOpen] = useState(null)
   const entries = ledger.data ?? []
   const breaks = chainBreaks(entries)
@@ -105,6 +107,18 @@ export default function LedgerPage() {
           {breaks.size
             ? `${breaks.size} entr${breaks.size === 1 ? 'y breaks' : 'ies break'} the hash chain in the loaded range.`
             : `Hash links are continuous across the ${entries.length} loaded entries (seq ${entries[0].seq}–${entries[entries.length - 1].seq}).`}
+        </Alert>
+      )}
+      {verdict && (
+        <Alert severity={verdict.problem ? 'error' : 'success'} sx={{ mb: 2 }}>
+          {verdict.problem
+            ? `Server check found a problem: ${verdict.problem}.`
+            : `The server verified all ${verdict.entries} entries then present on ${formatDateTime(integrity.data.checked_at)}.`}
+        </Alert>
+      )}
+      {integrity.data?.money?.problem && (
+        <Alert severity="error" sx={{ mb: 2 }}>
+          Platform money check failed: {integrity.data.money.problem}.
         </Alert>
       )}
       <Card>

@@ -124,6 +124,7 @@ Environment variables (or the equivalent flags; see `go run ./cmd/itp-server -h`
 | `REQUIRE_ADMIN_MFA` | `false` | `true`: admins must enrol TOTP before using the API |
 | `DATABASE_URL` | unset = JSON file store | PostgreSQL connection URL |
 | `METRICS_ADDR` | disabled | e.g. `:9090` serves `/metrics` on a separate listener; never expose it publicly |
+| `INTEGRITY_INTERVAL` | `1h` | how often all ledgers and money totals are re-verified (also at start-up); `0` disables it |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
 | `POSTGRES_PASSWORD` | required with `compose.postgres.yml` | database password |
 
@@ -181,8 +182,9 @@ Bootstrap     GET  /bootstrap                      POST /auth/bootstrap   (X-Boo
 Auth          POST /auth/login  /auth/logout       GET  /auth/me
               POST /auth/password                  POST /auth/reset-password
               POST /auth/mfa/enroll  /auth/mfa/confirm
+Integrity     GET  /integrity
 Overview      GET  /dashboard  /colonies  /accounts  /trades  /trades/{id}  /ledger?colony_id=&limit=&before_seq=
-Colonies      POST /colonies   /colonies/{id}/trust   /colonies/{id}/policy
+Colonies      POST /colonies   /colonies/{id}/trust   /colonies/{id}/trust/revoke   /colonies/{id}/policy
 Users         GET  /users      POST /users
               POST /users/{id}/active  /users/{id}/roles  /users/{id}/reset-password  /users/{id}/mfa/reset
 Money         POST /accounts/mint

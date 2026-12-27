@@ -32,12 +32,16 @@ type Meta struct {
 }
 
 type Colony struct {
-	ID                 string              `json:"id"`
-	Name               string              `json:"name"`
-	PublicKey          string              `json:"public_key"`
-	PrivateKey         string              `json:"private_key"`
-	CreatedAt          string              `json:"created_at"`
-	TrustedColonies    map[string]string   `json:"trusted_colonies"`
+	ID              string            `json:"id"`
+	Name            string            `json:"name"`
+	PublicKey       string            `json:"public_key"`
+	PrivateKey      string            `json:"private_key"`
+	CreatedAt       string            `json:"created_at"`
+	TrustedColonies map[string]string `json:"trusted_colonies"`
+	// RevokedColonies holds the keys of formerly trusted peers. No new trade can
+	// start with them, but their messages about existing trades are still
+	// imported so that money in flight is refunded instead of stranded.
+	RevokedColonies    map[string]string   `json:"revoked_colonies,omitempty"`
 	Accounts           map[string]*Account `json:"accounts"`
 	ProcessedEnvelopes map[string]bool     `json:"processed_envelopes"`
 	Outbox             []*Envelope         `json:"outbox"`

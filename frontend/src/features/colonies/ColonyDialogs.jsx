@@ -70,6 +70,40 @@ export function TrustPeerDialog({ colony, onClose }) {
   )
 }
 
+export function RevokeTrustDialog({ colony, onClose }) {
+  const notify = useNotify()
+  const colonies = useColonies()
+  const [peer, setPeer] = useState('')
+  const peers = (colonies.data ?? []).filter((c) => c.id !== colony.id && colony.trusted_colonies?.[c.id])
+  const revoke = useAction(() => api.revokeTrust(colony.id, peer), {
+    onSuccess: () => {
+      notify.success('Trust revoked.')
+      onClose()
+    },
+  })
+  return (
+    <FormDialog
+      open
+      onClose={onClose}
+      title={`Revoke a trust link of ${colony.name}`}
+      description="New trades with the peer stop at once. Payments from the peer that have not been credited yet are refunded; trades already settling can still finish."
+      submitLabel="Revoke trust"
+      onSubmit={() => revoke.mutate()}
+      pending={revoke.isPending}
+      error={revoke.error}
+      disabled={!peer}
+    >
+      <TextField select label="Peer colony" value={peer} onChange={(e) => setPeer(e.target.value)}>
+        {peers.map((c) => (
+          <MenuItem key={c.id} value={c.id}>
+            {c.name}
+          </MenuItem>
+        ))}
+      </TextField>
+    </FormDialog>
+  )
+}
+
 export function PolicyDialog({ colony, onClose }) {
   const notify = useNotify()
   const [mintCap, setMintCap] = useState(String(colony.mint_cap ?? ''))

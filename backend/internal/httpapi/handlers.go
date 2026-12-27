@@ -49,6 +49,8 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/colonies", a.handleListColonies)
 	mux.HandleFunc("POST /api/v1/colonies", a.handleCreateColony)
 	mux.HandleFunc("POST /api/v1/colonies/{id}/trust", a.handleTrustPeer)
+	mux.HandleFunc("POST /api/v1/colonies/{id}/trust/revoke", a.handleRevokeTrust)
+	mux.HandleFunc("GET /api/v1/integrity", a.handleIntegrity)
 	mux.HandleFunc("GET /api/v1/users", a.handleListUsers)
 	mux.HandleFunc("POST /api/v1/users", a.handleCreateUser)
 	mux.HandleFunc("GET /api/v1/accounts", a.handleListAccounts)
@@ -246,6 +248,27 @@ func (a *API) handleTrustPeer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v, err := a.service.TrustPeer(domain.BearerToken(r.Header.Get("Authorization")), r.PathValue("id"), req)
+	if err != nil {
+		a.writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, v)
+}
+func (a *API) handleRevokeTrust(w http.ResponseWriter, r *http.Request) {
+	var req service.TrustPeerRequest
+	if err := decodeJSON(r, &req); err != nil {
+		a.writeError(w, domain.BadRequest(err.Error()))
+		return
+	}
+	v, err := a.service.RevokeTrust(a.token(r), r.PathValue("id"), req)
+	if err != nil {
+		a.writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, v)
+}
+func (a *API) handleIntegrity(w http.ResponseWriter, r *http.Request) {
+	v, err := a.service.LastIntegrity(a.token(r))
 	if err != nil {
 		a.writeError(w, err)
 		return

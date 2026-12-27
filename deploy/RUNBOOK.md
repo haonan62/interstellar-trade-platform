@@ -214,6 +214,11 @@ Accounts lock for 15 minutes after 5 consecutive failed logins (password or MFA 
   not proxied). Scrape from a container on the same network. Useful series:
   `itp_http_requests_total`, `itp_http_request_duration_seconds`, `itp_login_failures_total`,
   `itp_audit_events_total{event="csrf.blocked"}`.
+- Integrity: at start-up and every `INTEGRITY_INTERVAL` the server re-verifies all ledger hashes and
+  checks that balances + escrow = minted. **Alert on `itp_integrity_ok == 0`**, and on
+  `itp_integrity_last_check_timestamp_seconds` going stale. A failure is logged as
+  `INTEGRITY CHECK FAILED` with the colony and entry; the server keeps running. Stop trading, keep a
+  copy of the data, and compare it with the latest good backup. The latest report is at `GET /api/v1/integrity`.
 - Probes: `/api/v1/healthz` (process up), `/api/v1/readyz` (store reachable). The container
   HEALTHCHECK runs `/interstellar-trade --healthcheck` (no shell/wget in the image).
 - Volumes created by an older (root) image: `docker run --rm -v <vol>:/data busybox chown 65532:65532 /data`.
