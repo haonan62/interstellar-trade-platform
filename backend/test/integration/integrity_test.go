@@ -158,7 +158,7 @@ func TestRevocationRefundsAnAcceptanceInFlight(t *testing.T) {
 	if _, err := f.importInto(f.mars, f.export(t, f.earth, f.mars)); err != nil {
 		t.Fatal(err)
 	}
-	if got := f.balance(t, f.mars, f.buyer); got != 1000 || f.status(t, tr.ID) != domain.StatusRefunded {
+	if got := f.balance(t, f.mars, f.buyer); got != 1000 || f.status(t, tr.ID) != "refund_decided/refunded" {
 		t.Fatalf("buyer %d, status %s", got, f.status(t, tr.ID))
 	}
 }
@@ -173,7 +173,7 @@ func TestRevocationLetsACreditedTradeSettle(t *testing.T) {
 	if _, err := f.importInto(f.mars, f.export(t, f.earth, f.mars)); err != nil {
 		t.Fatal(err)
 	}
-	if got := f.status(t, tr.ID); got != domain.StatusCompleted {
+	if got := f.status(t, tr.ID); got != "credited/settled" {
 		t.Fatalf("status %s", got)
 	}
 }
@@ -191,7 +191,7 @@ func TestRevocationSkipsOffersWithoutBlockingTheBundle(t *testing.T) {
 	if err != nil || res.RefusedOffers != 1 || res.ImportedCount != 1 {
 		t.Fatalf("%+v %v", res, err)
 	}
-	if f.status(t, settled.ID) != domain.StatusCompleted || f.status(t, offered.ID) != domain.StatusOfferPendingExport {
+	if f.status(t, settled.ID) != "credited/settled" || f.status(t, offered.ID) != "offered/-" {
 		t.Fatal("wrong trade states after a partly refused bundle")
 	}
 	// Once trust returns, the same bundle delivers the offer.
@@ -210,7 +210,7 @@ func TestNeverTrustedPeerIsStillRefused(t *testing.T) {
 	f.removeTrust(t, f.earth, f.mars) // no record that trust ever existed
 	_, err := f.importInto(f.earth, b)
 	wantStatus(t, err, http.StatusForbidden, "never trusted")
-	if got := f.status(t, tr.ID); got != domain.StatusAcceptancePendingExport {
+	if got := f.status(t, tr.ID); got != "offered/accepted" {
 		t.Fatalf("status %s", got)
 	}
 }

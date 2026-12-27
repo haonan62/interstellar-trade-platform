@@ -99,18 +99,18 @@ func (p *pgStore) persist(ctx context.Context, tx *sql.Tx, st *domain.AppState, 
 			}
 		}
 	}
-	for _, id := range sortedKeys(st.Trades) {
-		t := st.Trades[id]
+	for _, key := range sortedKeys(st.Trades) {
+		t := st.Trades[key]
 		doc := jsonOf(t)
-		prev, loaded := o.trades[id]
+		prev, loaded := o.trades[key]
 		switch {
 		case !loaded:
-			if err := ex(`INSERT INTO trades (id, seller_user_id, buyer_user_id, seller_colony_id, buyer_colony_id, status, created_at, expires_at, doc) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb)`,
-				id, t.SellerUserID, t.BuyerUserID, t.SellerColonyID, t.BuyerColonyID, t.Status, t.CreatedAt, parseTimeOrNil(t.ExpiresAt), doc); err != nil {
+			if err := ex(`INSERT INTO trade_records (colony_id, id, seller_user_id, buyer_user_id, seller_colony_id, buyer_colony_id, status, created_at, expires_at, doc) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb)`,
+				t.ColonyID, t.ID, t.SellerUserID, t.BuyerUserID, t.SellerColonyID, t.BuyerColonyID, t.Status, t.CreatedAt, parseTimeOrNil(t.ExpiresAt), doc); err != nil {
 				return err
 			}
 		case prev != doc:
-			if err := ex(`UPDATE trades SET status = $2, expires_at = $3, doc = $4::jsonb WHERE id = $1`, id, t.Status, parseTimeOrNil(t.ExpiresAt), doc); err != nil {
+			if err := ex(`UPDATE trade_records SET buyer_user_id = $3, status = $4, expires_at = $5, doc = $6::jsonb WHERE colony_id = $1 AND id = $2`, t.ColonyID, t.ID, t.BuyerUserID, t.Status, parseTimeOrNil(t.ExpiresAt), doc); err != nil {
 				return err
 			}
 		}
@@ -134,6 +134,7 @@ func (p *pgStore) persist(ctx context.Context, tx *sql.Tx, st *domain.AppState, 
 
 	// ---- per-colony child rows ------------------------------------------
 	present := map[string]bool{} // envelope ids currently in any loaded outbox
+	held := map[[2]string]bool{} // (colony, envelope) still held
 	for _, cid := range sortedKeys(st.Colonies) {
 		if !owned(cid) {
 			continue
@@ -164,6 +165,20 @@ func (p *pgStore) persist(ctx context.Context, tx *sql.Tx, st *domain.AppState, 
 				}
 			}
 		}
+		for _, h := range c.Held {
+			key, doc := [2]string{cid, h.Envelope.ID}, jsonOf(h)
+			held[key] = true
+			prev, ok := o.held[key]
+			if !ok {
+				if err := ex(`INSERT INTO held_messages (colony_id, envelope_id, doc) VALUES ($1, $2, $3::json)`, cid, h.Envelope.ID, doc); err != nil {
+					return err
+				}
+			} else if prev != doc {
+				if err := ex(`UPDATE held_messages SET doc = $3::json WHERE colony_id = $1 AND envelope_id = $2`, cid, h.Envelope.ID, doc); err != nil {
+					return err
+				}
+			}
+		}
 		for _, eid := range sortedKeys(c.ProcessedEnvelopes) {
 			if !c.ProcessedEnvelopes[eid] || o.processed[[2]string{cid, eid}] {
 				continue
@@ -176,6 +191,13 @@ func (p *pgStore) persist(ctx context.Context, tx *sql.Tx, st *domain.AppState, 
 	for _, eid := range sortedKeys(o.outbox) {
 		if !present[eid] {
 			if err := ex(`DELETE FROM outbox WHERE envelope_id = $1`, eid); err != nil {
+				return err
+			}
+		}
+	}
+	for key := range o.held {
+		if !held[key] {
+			if err := ex(`DELETE FROM held_messages WHERE colony_id = $1 AND envelope_id = $2`, key[0], key[1]); err != nil {
 				return err
 			}
 		}

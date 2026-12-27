@@ -33,9 +33,10 @@ FINGERPRINT_SQL="
 SELECT 'colonies='||count(*) FROM colonies
 UNION ALL SELECT 'users='||count(*) FROM users
 UNION ALL SELECT 'accounts='||count(*)||' balance_sum='||coalesce(sum(balance),0) FROM accounts
-UNION ALL SELECT 'trades='||count(*) FROM trades
+UNION ALL SELECT 'trade_records='||count(*) FROM trade_records
 UNION ALL SELECT 'ledger='||count(*)||' md5='||coalesce(md5(string_agg(colony_id||':'||seq||':'||doc::text, '|' ORDER BY colony_id, seq)),'-') FROM ledger_entries
 UNION ALL SELECT 'outbox='||count(*) FROM outbox
+UNION ALL SELECT 'held_messages='||count(*) FROM held_messages
 UNION ALL SELECT 'processed_envelopes='||count(*) FROM processed_envelopes
 UNION ALL SELECT 'bundles='||count(*) FROM bundles
 ORDER BY 1;"

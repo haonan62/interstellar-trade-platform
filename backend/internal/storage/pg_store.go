@@ -95,7 +95,7 @@ func (s *Store) DB() *sql.DB {
 	return s.pg.db
 }
 
-// DueTradeIDs lists offers past their expiry using the index (PostgreSQL only).
+// DueTradeIDs lists trades with an open offer past its expiry using the index (PostgreSQL only).
 func (s *Store) DueTradeIDs(now time.Time, limit int) ([]string, error) {
 	return s.pg.dueTradeIDs(now, limit)
 }
@@ -250,8 +250,8 @@ func mapPGError(err error) error {
 func (p *pgStore) dueTradeIDs(now time.Time, limit int) ([]string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), pgTxTimeout)
 	defer cancel()
-	rows, err := p.db.QueryContext(ctx, `SELECT id FROM trades WHERE status IN ($1, $2) AND expires_at < $3 ORDER BY expires_at LIMIT $4`,
-		domain.StatusOfferPendingExport, domain.StatusOfferReceived, now.UTC(), limit)
+	rows, err := p.db.QueryContext(ctx, `SELECT id FROM trade_records WHERE status IN ($1, $2) AND expires_at < $3 ORDER BY expires_at LIMIT $4`,
+		domain.StatusOffered, domain.StatusReceived, now.UTC(), limit)
 	if err != nil {
 		return nil, err
 	}

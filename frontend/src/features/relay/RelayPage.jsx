@@ -4,15 +4,16 @@ import FileDownloadOutlined from '@mui/icons-material/FileDownloadOutlined'
 import FileUploadOutlined from '@mui/icons-material/FileUploadOutlined'
 import ContentCopyOutlined from '@mui/icons-material/ContentCopyOutlined'
 import { api } from '../../api/endpoints'
-import { useAction, useColonies, useExportedBundles } from '../../api/queries'
+import { useAction, useColonies, useExportedBundles, useHeldMessages } from '../../api/queries'
 import { useSession } from '../../auth/SessionProvider'
 import { canManageColony, hasRole } from '../../auth/permissions'
 import PageHeader from '../../components/PageHeader'
+import ConfirmDialog from '../../components/ConfirmDialog'
 import { LoadingButton } from '../../components/LoadingButton'
 import { useNotify } from '../../components/Notifications'
 import { fontMono } from '../../app/theme'
 import { peerName } from '../../lib/card'
-import { formatDateTime } from '../../lib/format'
+import { formatDateTime, humanize } from '../../lib/format'
 
 const MAX_BUNDLE_BYTES = 8 << 20 // server limit for /relay/import
 
@@ -214,6 +215,7 @@ function ImportCard({ targets }) {
               Imported {result.imported_count} message(s)
               {result.skipped_duplicates ? `, skipped ${result.skipped_duplicates} duplicate(s)` : ''}
               {result.refused_offers ? `, refused ${result.refused_offers} offer(s) because trust was revoked` : ''}
+              {result.held ? `, held ${result.held} for an administrator (see below)` : ''}
               {result.generated_outbox ? `; ${result.generated_outbox} reply message(s) are now waiting for export` : ''}.
             </Alert>
           )}
@@ -242,6 +244,67 @@ function ImportCard({ targets }) {
   )
 }
 
+// Verified messages that do not fit this colony's records, usually because an
+// earlier bundle has not arrived.
+function HeldMessages({ colony, colonies, canResolve }) {
+  const notify = useNotify()
+  const held = useHeldMessages(colony.id)
+  const [discarding, setDiscarding] = useState(null)
+  const act = useAction(({ h, discard }) => (discard ? api.discardHeld : api.retryHeld)(colony.id, h.envelope.id), {
+    onSuccess: (r, { discard }) => {
+      setDiscarding(null)
+      if (discard) notify.success('Message discarded.')
+      else if (r.resolved) notify.success('Message resolved.')
+      else notify.info(`Still held: ${r.reason}.`)
+    },
+    onError: (err) => notify.error(err.message),
+  })
+  if (held.error) return <Alert severity="error">{held.error.message}</Alert>
+  if (!held.data?.length) return null
+  return (
+    <Card sx={{ mt: 2 }}>
+      <CardHeader
+        title={`Messages held by ${colony.name}`}
+        subheader="They are valid but do not fit this colony's records yet. Import missing bundles first; they are then applied automatically."
+      />
+      <Divider />
+      <List dense disablePadding>
+        {held.data.map((h) => (
+          <ListItem key={h.envelope.id} divider>
+            <ListItemText
+              primary={`${humanize(h.envelope.type)} from ${peerName(colony, h.envelope.from_colony_id, colonies)}`}
+              secondary={`${h.reason} · trade ${h.trade_id || 'unknown'} · ${formatDateTime(h.held_at)}`}
+            />
+            {canResolve && (
+              <Stack direction="row" spacing={1} sx={{ ml: 2, flexShrink: 0 }}>
+                <Button size="small" disabled={act.isPending} onClick={() => act.mutate({ h })}>
+                  Retry
+                </Button>
+                <Button size="small" color="error" disabled={act.isPending} onClick={() => setDiscarding(h)}>
+                  Discard
+                </Button>
+              </Stack>
+            )}
+          </ListItem>
+        ))}
+      </List>
+      {discarding && (
+        <ConfirmDialog
+          open
+          onClose={() => setDiscarding(null)}
+          title="Discard message"
+          message="The message will never be applied, even if it is delivered again. If it is a refund or settlement, the payment stays in escrow."
+          confirmLabel="Discard"
+          danger
+          onConfirm={() => act.mutate({ h: discarding, discard: true })}
+          pending={act.isPending}
+          error={act.error}
+        />
+      )}
+    </Card>
+  )
+}
+
 export default function RelayPage() {
   const { user } = useSession()
   const colonies = useColonies()
@@ -263,6 +326,9 @@ export default function RelayPage() {
           <ImportCard targets={mine} />
         </Grid>
       </Grid>
+      {mine.map((c) => (
+        <HeldMessages key={c.id} colony={c} colonies={all} canResolve={canManageColony(user, c.id)} />
+      ))}
     </>
   )
 }

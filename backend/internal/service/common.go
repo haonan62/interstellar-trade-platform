@@ -60,11 +60,16 @@ type MintRequest struct {
 }
 type CreateOfferRequest struct {
 	SellerUserID string `json:"seller_user_id"`
-	BuyerUserID  string `json:"buyer_user_id"`
+	// The buyer: username@colony, or the ID of a user on this server.
+	BuyerAddress string `json:"buyer_address,omitempty"`
+	BuyerUserID  string `json:"buyer_user_id,omitempty"`
 	Asset        string `json:"asset"`
 	Price        int64  `json:"price"`
 	// TTLSeconds optionally overrides the default 7-day offer lifetime.
 	TTLSeconds int64 `json:"ttl_seconds,omitempty"`
+	// SettleWithinSeconds overrides how long after the offer's expiry a timely
+	// acceptance is still credited (default 30 days).
+	SettleWithinSeconds int64 `json:"settle_within_seconds,omitempty"`
 }
 type ExportBundleRequest struct {
 	ColonyID   string `json:"colony_id"`
@@ -86,7 +91,10 @@ type ImportBundleResult struct {
 	ImportedCount     int    `json:"imported_count"`
 	SkippedDuplicates int    `json:"skipped_duplicates"`
 	// RefusedOffers counts offers from a peer whose trust was revoked.
-	RefusedOffers   int                `json:"refused_offers"`
+	RefusedOffers int `json:"refused_offers"`
+	// Held counts messages kept for later because they do not fit this colony's
+	// records yet.
+	Held            int                `json:"held"`
 	GeneratedOutbox int                `json:"generated_outbox"`
 	ProcessedTypes  []string           `json:"processed_types"`
 	Trades          []domain.TradeView `json:"trades"`
@@ -268,6 +276,31 @@ func appendLedger(colony *domain.Colony, typ, actorUserID string, payload any) e
 	colony.LastLedgerHash = entry.Hash
 	return nil
 }
+
+// peerName is what c calls a peer; peers live on other servers in general.
+func peerName(state *domain.AppState, c *domain.Colony, peerID string) string {
+	if n := c.PeerNames[peerID]; n != "" {
+		return n
+	}
+	if p := state.Colonies[peerID]; p != nil {
+		return p.Name
+	}
+	return peerID
+}
+
+// newEnvelope builds a signed message from c. The caller queues it.
+func newEnvelope(c *domain.Colony, typ, toColonyID string, payload any, createdAt string) (*domain.Envelope, error) {
+	id, err := domain.NewID("env")
+	if err != nil {
+		return nil, domain.InternalErr(err.Error())
+	}
+	env := &domain.Envelope{ID: id, Type: typ, FromColonyID: c.ID, ToColonyID: toColonyID, Payload: domain.MustJSON(payload), CreatedAt: createdAt}
+	if env.ColonySignature, err = SignEnvelope(c, env); err != nil {
+		return nil, domain.InternalErr(err.Error())
+	}
+	return env, nil
+}
+
 func SignEnvelope(colony *domain.Colony, env *domain.Envelope) (string, error) {
 	return domain.SignWithPrivateKey(colony.PrivateKey, domain.EnvelopeSignable{ID: env.ID, Type: env.Type, FromColonyID: env.FromColonyID, ToColonyID: env.ToColonyID, Payload: env.Payload, CreatedAt: env.CreatedAt})
 }

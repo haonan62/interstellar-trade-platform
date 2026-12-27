@@ -9,26 +9,33 @@ export const ROLE_META = {
   relay_operator: { label: 'Relay operator', color: 'info', description: 'Moves bundles between colonies' },
 }
 
-// tone: MUI palette key used by StatusChip. step: position on the happy path.
+// Every colony keeps its own record of a trade; trade.side says whose it is.
+// tone: MUI palette key used by StatusChip. step: position in TRADE_STEPS.
 export const TRADE_STATUS = {
-  offer_pending_export: { label: 'Offer pending export', tone: 'default', step: 0 },
-  offer_received: { label: 'Awaiting acceptance', tone: 'warning', step: 1 },
-  acceptance_pending_export: { label: 'Accepted · in escrow', tone: 'info', step: 2 },
-  settlement_pending_export: { label: 'Settling', tone: 'info', step: 3 },
-  completed: { label: 'Completed', tone: 'success', step: 4 },
-  refund_pending_export: { label: 'Refund pending', tone: 'warning' },
+  // seller colony
+  offered: { label: 'Offered', tone: 'info', step: 0 },
+  credited: { label: 'Paid to seller', tone: 'success', step: 1 },
+  refund_decided: { label: 'Refund sent', tone: 'default' },
+  // buyer colony
+  received: { label: 'Awaiting acceptance', tone: 'warning', step: 0 },
+  accepted: { label: 'Accepted · in escrow', tone: 'info', step: 1 },
+  settled: { label: 'Settled', tone: 'success', step: 2 },
   refunded: { label: 'Refunded', tone: 'default' },
+  // either
+  withdrawn: { label: 'Withdrawn', tone: 'error' },
   expired: { label: 'Expired', tone: 'default' },
-  cancelled: { label: 'Cancelled', tone: 'error' },
+  rejected: { label: 'Rejected', tone: 'error' },
 }
 
-export const OPEN_TRADE_STATUSES = new Set([
-  'offer_pending_export',
-  'offer_received',
-  'acceptance_pending_export',
-  'settlement_pending_export',
-  'refund_pending_export',
-])
+export const TRADE_STEPS = {
+  seller: ['Offer sent', 'Payment received'],
+  buyer: ['Offer received', 'Accepted, payment in escrow', 'Settled'],
+}
+
+export const OPEN_TRADE_STATUSES = new Set(['offered', 'received', 'accepted'])
+export const COMPLETED_TRADE_STATUSES = new Set(['credited', 'settled'])
+
+export const tradeKey = (t) => `${t.colony_id}/${t.id}`
 
 export const APPROVAL_TYPE = {
   mint: 'Mint funds',

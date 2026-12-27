@@ -1,11 +1,12 @@
 import { useState } from 'react'
-import { Alert, InputAdornment, MenuItem, TextField } from '@mui/material'
+import { InputAdornment, MenuItem, TextField } from '@mui/material'
 import { api } from '../../api/endpoints'
 import { useAction, useDirectory } from '../../api/queries'
 import { useSession } from '../../auth/SessionProvider'
 import { isSuperAdmin } from '../../auth/permissions'
 import FormDialog from '../../components/FormDialog'
 import { useNotify } from '../../components/Notifications'
+import { peerName } from '../../lib/card'
 
 const TTL_OPTIONS = [
   { label: 'Default (7 days)', value: 0 },
@@ -15,11 +16,18 @@ const TTL_OPTIONS = [
   { label: '30 days', value: 30 * 86400 },
 ]
 
+const SETTLE_OPTIONS = [
+  { label: 'Default (30 days)', value: 0 },
+  { label: '7 days', value: 7 * 86400 },
+  { label: '90 days', value: 90 * 86400 },
+  { label: '1 year', value: 365 * 86400 },
+]
+
 export default function CreateOfferDialog({ open, onClose }) {
   const { user } = useSession()
   const notify = useNotify()
   const dir = useDirectory()
-  const initial = { seller_user_id: isSuperAdmin(user) ? '' : (user?.id ?? ''), buyer_user_id: '', asset: '', price: '', ttl_seconds: 0 }
+  const initial = { seller_user_id: isSuperAdmin(user) ? '' : (user?.id ?? ''), buyer_address: '', asset: '', price: '', ttl_seconds: 0, settle_within_seconds: 0 }
   const [form, setForm] = useState(initial)
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value })
 
@@ -28,18 +36,22 @@ export default function CreateOfferDialog({ open, onClose }) {
     ? dir.users.filter((u) => u.colony_id && u.active !== false)
     : dir.users.filter((u) => u.id === user?.id)
   const seller = dir.userById[form.seller_user_id]
-  const buyers = dir.users.filter((u) => u.colony_id && u.id !== form.seller_user_id && u.active !== false)
+  const colony = dir.colonyById[seller?.colony_id]
+  const peers = Object.keys(colony?.trusted_colonies ?? {})
+    .filter((p) => p !== colony.id) // a colony lists itself too
+    .map((p) => peerName(colony, p, dir.colonies))
   const label = (u) => `${u.display_name || u.username} · ${dir.colonyName(u.colony_id)}`
 
   const create = useAction(
     () => {
       const body = {
         seller_user_id: form.seller_user_id,
-        buyer_user_id: form.buyer_user_id,
+        buyer_address: form.buyer_address.trim(),
         asset: form.asset.trim(),
         price: Number(form.price),
       }
       if (form.ttl_seconds) body.ttl_seconds = Number(form.ttl_seconds)
+      if (form.settle_within_seconds) body.settle_within_seconds = Number(form.settle_within_seconds)
       return api.createOffer(body)
     },
     {
@@ -52,8 +64,7 @@ export default function CreateOfferDialog({ open, onClose }) {
   )
 
   const price = Number(form.price)
-  const valid = form.seller_user_id && form.buyer_user_id && form.asset.trim() && Number.isInteger(price) && price > 0
-  const sameColony = seller && dir.userById[form.buyer_user_id]?.colony_id === seller.colony_id
+  const valid = form.seller_user_id && /^.+@.+$/.test(form.buyer_address.trim()) && form.asset.trim() && Number.isInteger(price) && price > 0
 
   return (
     <FormDialog
@@ -78,14 +89,18 @@ export default function CreateOfferDialog({ open, onClose }) {
           </MenuItem>
         ))}
       </TextField>
-      <TextField select label="Buyer" value={form.buyer_user_id} onChange={set('buyer_user_id')}>
-        {buyers.map((u) => (
-          <MenuItem key={u.id} value={u.id}>
-            {label(u)}
-          </MenuItem>
-        ))}
-      </TextField>
-      {sameColony && <Alert severity="info">Buyer and seller are in the same colony.</Alert>}
+      <TextField
+        label="Buyer"
+        value={form.buyer_address}
+        onChange={set('buyer_address')}
+        placeholder="username@colony"
+        helperText={
+          !seller || peers.length
+            ? `The buyer's colony answers if there is no such user.${peers.length ? ` Trusted colonies: ${peers.join(', ')}` : ''}`
+            : `${colony?.name ?? 'This colony'} trusts no other colony yet.`
+        }
+        slotProps={{ htmlInput: { autoCapitalize: 'none', autoCorrect: 'off', spellCheck: false } }}
+      />
       <TextField label="Asset" value={form.asset} onChange={set('asset')} placeholder="e.g. habitat-design-v2" slotProps={{ htmlInput: { maxLength: 200 } }} />
       <TextField
         label="Price"
@@ -99,6 +114,19 @@ export default function CreateOfferDialog({ open, onClose }) {
       />
       <TextField select label="Offer expires after" value={form.ttl_seconds} onChange={set('ttl_seconds')}>
         {TTL_OPTIONS.map((o) => (
+          <MenuItem key={o.value} value={o.value}>
+            {o.label}
+          </MenuItem>
+        ))}
+      </TextField>
+      <TextField
+        select
+        label="Credit late deliveries for"
+        value={form.settle_within_seconds}
+        onChange={set('settle_within_seconds')}
+        helperText="After the offer expires, an acceptance signed in time still counts for this long."
+      >
+        {SETTLE_OPTIONS.map((o) => (
           <MenuItem key={o.value} value={o.value}>
             {o.label}
           </MenuItem>

@@ -82,7 +82,7 @@ func TestLostSettlementBundleCanBeDownloadedAgain(t *testing.T) {
 	if _, err := f.importInto(f.mars, again); err != nil {
 		t.Fatal(err)
 	}
-	if got := f.status(t, tr.ID); got != domain.StatusCompleted {
+	if got := f.status(t, tr.ID); got != "credited/settled" {
 		t.Fatalf("status %s", got)
 	}
 	res, err := f.importInto(f.mars, again) // the "lost" copy turns up after all
@@ -233,7 +233,7 @@ func TestOfferToAColonyThatDoesNotTrustUsIsRefusedThere(t *testing.T) {
 	tr := f.offer(t, 100) // Earth cannot know
 	_, err := f.importInto(f.mars, f.export(t, f.earth, f.mars))
 	wantStatus(t, err, http.StatusForbidden, "import")
-	if got := f.status(t, tr.ID); got != domain.StatusOfferPendingExport {
+	if got := f.status(t, tr.ID); got != "offered/-" {
 		t.Fatalf("status %s", got)
 	}
 }
@@ -250,7 +250,7 @@ func TestAcceptNeedsBuyerColonysTrustAndDoesNotDebit(t *testing.T) {
 	if got := f.balance(t, f.mars, f.buyer); got != 1000 {
 		t.Fatalf("buyer debited: %d", got)
 	}
-	if got := f.status(t, tr.ID); got != domain.StatusOfferReceived {
+	if got := f.status(t, tr.ID); got != "offered/received" {
 		t.Fatalf("status %s", got)
 	}
 }
@@ -270,7 +270,7 @@ func TestAcceptingAfterTheSellerColonyRevokedIsRefunded(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got := f.balance(t, f.mars, f.buyer); got != 1000 || f.status(t, tr.ID) != domain.StatusRefunded {
+	if got := f.balance(t, f.mars, f.buyer); got != 1000 || f.status(t, tr.ID) != "refund_decided/refunded" {
 		t.Fatalf("balance %d, status %s", got, f.status(t, tr.ID))
 	}
 }

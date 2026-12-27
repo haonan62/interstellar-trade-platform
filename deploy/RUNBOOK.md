@@ -148,7 +148,8 @@ docker compose up -d --force-recreate trade
 
 Take a backup before an update that changes stored data (the release notes or `docs/` say so).
 Do not go back to an older version on the upgraded data: restore the backup instead. The
-local-books update (PostgreSQL migration 003) is one: older versions count obligations differently.
+updates that changed the books (PostgreSQL migration 003) and gave each colony its own trade
+records (004) are two of them.
 Stop every old instance before starting the new one.
 
 ### Backup the state file
@@ -224,6 +225,12 @@ Accounts lock for 15 minutes after 5 consecutive failed logins (password or MFA 
   `itp_integrity_last_check_timestamp_seconds` going stale. A failure is logged as
   `INTEGRITY CHECK FAILED` with the colony and entry; the server keeps running. Stop trading, keep a
   copy of the data, and compare it with the latest good backup. The latest report is at `GET /api/v1/integrity`.
+- Held messages: the Relay page (or `GET /api/v1/colonies/{id}/held`) lists messages that do not fit a
+  colony's records. Look for a lost bundle first: download it again at the source and import it, and
+  the held message is applied by itself. Retry it by hand after repairing records. Discard one only if
+  both colonies agree that it is wrong; it is never applied afterwards.
+- Force refund: only for a payment whose seller colony will not answer. It mints new money against the
+  colony's cap. Ask for a normal cancellation as well: if a refund arrives later, the mint is cancelled.
 - Probes: `/api/v1/healthz` (process up), `/api/v1/readyz` (store reachable). The container
   HEALTHCHECK runs `/interstellar-trade --healthcheck` (no shell/wget in the image).
 - Volumes created by an older (root) image: `docker run --rm -v <vol>:/data busybox chown 65532:65532 /data`.

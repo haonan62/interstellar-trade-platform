@@ -5,63 +5,76 @@ import (
 	"math"
 )
 
-// Trade state machine.
+// Every colony keeps its own record of a trade and learns about the other side
+// only from signed messages.
 //
-//	offer_pending_export -> offer_received -> acceptance_pending_export
-//	  -> settlement_pending_export -> completed                (happy path)
+//	Seller record                             Buyer record
+//	offered -> credited                       received -> accepted -> settled
+//	        -> refund_decided                                      -> refunded
+//	        -> withdrawn | expired | rejected received -> withdrawn | expired
+//	expired -> credited                       rejected (never a user here)
+//	withdrawn | expired | rejected -> refund_decided
 //
-//	acceptance_pending_export -> refund_pending_export -> refunded
-//	      (seller colony decided: cancel requested / late acceptance)
-//	acceptance_pending_export -> refunded   (dual-control force refund only)
-//	offer_pending_export | offer_received -> expired | cancelled  (no money moved)
-//	expired | cancelled -> refund_pending_export  (late acceptance reached a
-//	      seller colony that had already closed the offer)
+// The SELLER colony is the sole authority on whether the buyer's payment was
+// consumed. The buyer colony never refunds on a timeout. An offer that expired
+// can still be credited: the acceptance may have been signed in time and
+// delayed on the way. See docs/colony-separation-design.md.
 //
-// Every mutation of Trade.Status MUST go through advanceTrade/stepTrade.
-//
-// Two-generals choice: the SELLER colony is the sole authority on whether the
-// buyer's funds were consumed. The buyer colony never refunds on its own
-// timeout. See docs/phase1-design.md.
+// Every change of Trade.Status MUST go through AdvanceTrade.
 const (
-	StatusOfferPendingExport      = "offer_pending_export"
-	StatusOfferReceived           = "offer_received"
-	StatusAcceptancePendingExport = "acceptance_pending_export"
-	StatusSettlementPendingExport = "settlement_pending_export"
-	StatusCompleted               = "completed"
-	StatusRefundPendingExport     = "refund_pending_export"
-	StatusRefunded                = "refunded"
-	StatusExpired                 = "expired"
-	StatusCancelled               = "cancelled"
+	SideSeller = "seller"
+	SideBuyer  = "buyer"
+
+	StatusOffered       = "offered"
+	StatusCredited      = "credited"
+	StatusRefundDecided = "refund_decided"
+
+	StatusReceived = "received"
+	StatusAccepted = "accepted"
+	StatusSettled  = "settled"
+	StatusRefunded = "refunded"
+
+	// Used by both sides.
+	StatusWithdrawn = "withdrawn"
+	StatusExpired   = "expired"
+	StatusRejected  = "rejected"
 )
 
-var TradeTransitions = map[string][]string{
-	StatusOfferPendingExport:      {StatusOfferReceived, StatusExpired, StatusCancelled},
-	StatusOfferReceived:           {StatusAcceptancePendingExport, StatusExpired, StatusCancelled},
-	StatusAcceptancePendingExport: {StatusSettlementPendingExport, StatusRefundPendingExport, StatusRefunded},
-	StatusSettlementPendingExport: {StatusCompleted},
-	StatusRefundPendingExport:     {StatusRefunded},
-	StatusExpired:                 {StatusRefundPendingExport},
-	StatusCancelled:               {StatusRefundPendingExport},
-	StatusCompleted:               {},
-	StatusRefunded:                {},
+// TradeTransitions lists the allowed next states per side.
+var TradeTransitions = map[string]map[string][]string{
+	SideSeller: {
+		StatusOffered:       {StatusCredited, StatusRefundDecided, StatusWithdrawn, StatusExpired, StatusRejected},
+		StatusExpired:       {StatusCredited, StatusRefundDecided},
+		StatusWithdrawn:     {StatusRefundDecided},
+		StatusRejected:      {StatusRefundDecided},
+		StatusCredited:      {},
+		StatusRefundDecided: {},
+	},
+	SideBuyer: {
+		StatusReceived:  {StatusAccepted, StatusWithdrawn, StatusExpired},
+		StatusAccepted:  {StatusSettled, StatusRefunded},
+		StatusSettled:   {},
+		StatusRefunded:  {},
+		StatusWithdrawn: {},
+		StatusExpired:   {},
+		StatusRejected:  {},
+	},
 }
 
-// IsEscrowed reports whether the buyer has been debited but the money has not
-// yet been credited to the seller or refunded to the buyer.
-func IsEscrowed(status string) bool {
-	return status == StatusAcceptancePendingExport || status == StatusRefundPendingExport
+// Side tells whose record this is.
+func (t *Trade) Side() string {
+	if t.ColonyID == t.SellerColonyID {
+		return SideSeller
+	}
+	return SideBuyer
 }
 
-// InBuyerEscrow reports whether the buyer's colony still holds the payment
-// according to its own books: from the debit until it imports the settlement or
-// refund. Unlike IsEscrowed it includes trades the seller colony has credited,
-// because the buyer colony cannot know that yet.
-func InBuyerEscrow(status string) bool {
-	return IsEscrowed(status) || status == StatusSettlementPendingExport
-}
+// InEscrow reports whether the colony that owns this record holds the payment:
+// from the buyer's debit until the settlement or refund arrives.
+func (t *Trade) InEscrow() bool { return t.Side() == SideBuyer && t.Status == StatusAccepted }
 
-func TransitionAllowed(from, to string) bool {
-	for _, n := range TradeTransitions[from] {
+func TransitionAllowed(side, from, to string) bool {
+	for _, n := range TradeTransitions[side][from] {
 		if n == to {
 			return true
 		}
@@ -69,68 +82,25 @@ func TransitionAllowed(from, to string) bool {
 	return false
 }
 
-// Reachable reports whether `to` can be reached from `from` in >= 1 steps.
-func Reachable(from, to string) bool {
-	seen := map[string]bool{from: true}
-	queue := []string{from}
-	for len(queue) > 0 {
-		cur := queue[0]
-		queue = queue[1:]
-		for _, n := range TradeTransitions[cur] {
-			if n == to {
-				return true
-			}
-			if !seen[n] {
-				seen[n] = true
-				queue = append(queue, n)
-			}
-		}
-	}
-	return false
-}
-
-// AdvanceTrade moves the trade to `to` or returns a conflict error.
+// AdvanceTrade moves the record to `to` or returns a conflict error.
 func AdvanceTrade(t *Trade, to string) error {
-	if !TransitionAllowed(t.Status, to) {
-		return Conflict(fmt.Sprintf("illegal trade transition %s -> %s", t.Status, to))
+	if !TransitionAllowed(t.Side(), t.Status, to) {
+		return Conflict(fmt.Sprintf("illegal %s trade transition %s -> %s", t.Side(), t.Status, to))
 	}
 	t.Status = to
 	return nil
 }
 
-type stepKind int
+// TradeKey identifies one colony's record of a trade.
+func TradeKey(colonyID, tradeID string) string { return colonyID + "/" + tradeID }
 
-const (
-	StepApply     stepKind = iota // trade is in the predecessor state
-	stepDuplicate                 // trade already left/never needs this step
-	StepTooEarly                  // trade has not reached the predecessor yet
-)
-
-// ClassifyStep implements per-trade idempotency for imported messages.
-func ClassifyStep(status, pred string) stepKind {
-	switch {
-	case status == pred:
-		return StepApply
-	case Reachable(status, pred):
-		return StepTooEarly
-	default:
-		return stepDuplicate
-	}
+// Trade returns colonyID's own record of a trade, or nil.
+func (s *AppState) Trade(colonyID, tradeID string) *Trade {
+	return s.Trades[TradeKey(colonyID, tradeID)]
 }
 
-// StepTrade applies pred -> to if the trade is in pred. A trade that is past
-// (or diverged from) pred is a duplicate: apply=false, no error, no mutation.
-// A trade that has not reached pred yet is a conflict (message arrived early).
-func StepTrade(t *Trade, pred, to string) (apply bool, err error) {
-	switch ClassifyStep(t.Status, pred) {
-	case StepApply:
-		return true, AdvanceTrade(t, to)
-	case StepTooEarly:
-		return false, Conflict(fmt.Sprintf("trade is %s, expected %s", t.Status, pred))
-	default:
-		return false, nil
-	}
-}
+// AddTrade stores a record under its colony.
+func (s *AppState) AddTrade(t *Trade) { s.Trades[TradeKey(t.ColonyID, t.ID)] = t }
 
 // Amount limits. MaxAmount keeps a single price/mint far below int64 overflow.
 const (

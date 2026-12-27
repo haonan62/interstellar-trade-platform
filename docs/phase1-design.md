@@ -5,16 +5,14 @@
 | Item | Decision | Alternative rejected |
 |---|---|---|
 | Atomic updates | `StoreUpdate` runs the handler on a deep copy (JSON round-trip) and swaps it in only after the copy is durably written. Any handler error or persist error leaves memory and disk untouched. | Hand-ordering "validate then apply" in every handler: fragile, one miss reintroduces the bug. Kept as defence in depth (e.g. `importAcceptance` computes all checked sums before mutating). |
-| State machine | `backend/internal/domain/trade_state.go`: explicit transition table; all status changes go through `AdvanceTrade` / `StepTrade`. | Ad-hoc string comparisons. |
-| Idempotency | Per trade and step: a message for a step the trade already passed is a no-op counted in `skipped_duplicates`; a message arriving before its predecessor state is a 409. | Rejecting duplicates with an error: poisons the whole (atomic) bundle. |
+| State machine | `backend/internal/domain/trade_state.go`: one transition table per side (seller colony, buyer colony); all status changes go through `AdvanceTrade`. | Ad-hoc string comparisons. |
+| Idempotency | Per trade and step: a message for a step the trade already passed is a no-op counted in `skipped_duplicates`; a message arriving before its predecessor state is held (see separate trade records below). | Rejecting duplicates with an error: poisons the whole (atomic) bundle. |
 | Import validation | Payload colony IDs must equal envelope source/target; users must belong to the stated colony; an offer for an existing trade must match its fields; settlement payload must match seller user/colony. | — |
 | Arithmetic | `addChecked`, `MaxAmount` (1e12) for prices and each mint. | — |
 | Ledger conservation | Property test, random loss/duplication/reordering, invariant checked every step: minted = balances + escrow. | — |
 
 Risks / limits
 - Copy-on-write is O(state) per write. Acceptable for the POC; Phase 3 replaces it.
-- All colonies still share one `Trade` record, so "predecessor state" is a shared-state approximation. Phase 2 (per-colony records) must re-derive the table per side.
-- Messages that arrive too early return 409 and abort the whole bundle; the relay must re-order and retry.
 
 ## Implemented after approval (additive wire-format / data-model changes)
 
@@ -25,8 +23,7 @@ Compatibility notes
 - `POST /accounts/mint` is unchanged for colonies without dual control; with dual control it returns 202 and a pending action.
 - New endpoints: `POST /trades/{id}/cancel`, `POST /trades/{id}/force-refund`, `POST /colonies/{id}/policy`, `GET /approvals`, `POST /approvals/{id}/approve|reject`.
 - New envelope types `cancel_request` (buyer to seller colony) and `refund` (seller colony to buyer colony). A peer running old code rejects them as unsupported types (ASSUMED: not tested against an old build).
-- Known limit: trades still share one record across colonies, so "seller colony authority" is modelled by state, not by separate stores (Phase 2).
-- Force refund is unsafe if the seller colony really credited; hence always dual-controlled and documented as requiring out-of-band confirmation.
+- A force refund adds money to the system if the seller colony really credited; hence always dual-controlled and documented as requiring out-of-band confirmation.
 - Time: expiry uses the buyer-attested, signed acceptance time, so light delay does not make a timely acceptance late; it does trust the buyer colony's clock (Phase 2 replaces wall-clock ordering).
 
 ## Protocol fixes (2026-12-27)
@@ -39,6 +36,11 @@ Compatibility notes
 - **Dual control**: where a colony requires it, only a super_admin can create, promote, reactivate or reset a colony_admin. Where it does not, a force refund needs a super_admin as proposer or approver. Admin accounts created before dual control was switched on are not re-checked: review them when enabling it.
 
 - **Trust revocation** (`POST /colonies/{id}/trust/revoke`): new offers and acceptances stop at once. Trades in progress wind down: an acceptance not yet credited is refunded, settlements and refunds are still imported, and offers in a bundle are skipped without failing it.
+- **Separate trade records**: each colony has its own record of a trade and learns the rest from messages; see [colony-separation-design.md](colony-separation-design.md) for the states. In the API, a trade has `colony_id` and `side`, and users see only their own colony's record. A super_admin sees both and must pass `?colony_id=` to `GET /trades/{id}` or `POST /trades/{id}/cancel` when both are possible.
+- **New messages**: `offer_withdrawn` and `offer_rejected`. Messages that do not fit the records are held (`GET /colonies/{id}/held`, `POST /colonies/{id}/held/{envelope}/retry|discard`).
+- **Buyers by address**: `POST /trades/offers` takes `buyer_address` (`username@colony`, or `username@col_...` if the name is ambiguous). `buyer_user_id` still works for users on the same server.
+- **Settle-by date**: `settle_within_seconds` (default 30 days after expiry). Older offers use the default.
+- **Force refund**: mints new money for the buyer against the colony's cap and leaves the payment in escrow. A later refund cancels the mint (`mint_cancelled` in the ledger); a later settlement leaves it in place.
 - **Local books**: each colony writes only its own claims and obligations, and must satisfy balances + escrow = minted + claims - obligations on its own. A buyer colony now records its obligation when it imports the settlement. `net_obligations` in the API therefore rises later than `net_claims`; the difference is settlements in transit. Upgrades correct payments in transit once (PostgreSQL migration 003, `meta.books_version` in the state file).
 - **Integrity check**: ledgers, mint totals, each colony's books and money conservation are re-verified at start-up and on a timer. The chain is not keyed, so this finds corruption and careless edits, not an attacker who rewrites the whole chain.
 

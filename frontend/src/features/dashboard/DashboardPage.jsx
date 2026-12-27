@@ -14,7 +14,7 @@ import DataTable from '../../components/DataTable'
 import EmptyState from '../../components/EmptyState'
 import { TradeStatusChip } from '../../components/Chips'
 import { QueryError } from '../../components/QueryState'
-import { APPROVAL_TYPE } from '../../lib/constants'
+import { APPROVAL_TYPE, tradeKey } from '../../lib/constants'
 import { formatAmount, formatRelative } from '../../lib/format'
 
 const tradeColumns = [
@@ -40,7 +40,7 @@ const colonyColumns = [
 function ActionItems({ user }) {
   const trades = useTrades()
   const approvals = useApprovals(isAdmin(user))
-  const toAccept = (trades.data ?? []).filter((t) => t.status === 'offer_received' && t.buyer_user_id === user?.id)
+  const toAccept = (trades.data ?? []).filter((t) => t.status === 'received' && t.buyer_user_id === user?.id)
   const pending = (approvals.data ?? []).filter((a) => a.status === 'pending' && a.proposed_by !== user?.id)
   const items = [
     ...toAccept.map((t) => ({
@@ -132,6 +132,7 @@ export default function DashboardPage() {
             <Divider />
             <DataTable
               rows={dash.data?.recent_trades}
+              getRowId={tradeKey}
               columns={tradeColumns}
               loading={dash.isLoading}
               pageSize={8}
