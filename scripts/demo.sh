@@ -54,4 +54,11 @@ curl -sS -X POST "$BASE_URL/api/v1/relay/import" -H "Authorization: Bearer $ALIC
 SETTLEMENT_BUNDLE=$(curl -sS -X POST "$BASE_URL/api/v1/relay/export" -H "Authorization: Bearer $ALICE_TOKEN" -H 'Content-Type: application/json' -d "{\"colony_id\":\"$EARTH_ID\",\"to_colony_id\":\"$MARS_ID\"}")
 curl -sS -X POST "$BASE_URL/api/v1/relay/import" -H "Authorization: Bearer $BOB_TOKEN" -H 'Content-Type: application/json' -d "{\"colony_id\":\"$MARS_ID\",\"bundle\":$SETTLEMENT_BUNDLE}" >/dev/null
 
+# Goods from stock: Alice offers some of her ore; the offer waits for Bob.
+curl -sS -X POST "$BASE_URL/api/v1/colonies/$EARTH_ID/assets" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"code":"ORE","name":"Iron ore","unit":"kg"}' >/dev/null
+curl -sS -X POST "$BASE_URL/api/v1/stock/add" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d "{\"colony_id\":\"$EARTH_ID\",\"user_id\":\"$ALICE_ID\",\"code\":\"ORE\",\"quantity\":500,\"reason\":\"mined\"}" >/dev/null
+curl -sS -X POST "$BASE_URL/api/v1/trades/offers" -H "Authorization: Bearer $ALICE_TOKEN" -H 'Content-Type: application/json' -d "{\"seller_user_id\":\"$ALICE_ID\",\"buyer_address\":\"bob@Mars\",\"goods\":{\"code\":\"ORE\",\"quantity\":120},\"price\":300}" >/dev/null
+ORE_BUNDLE=$(curl -sS -X POST "$BASE_URL/api/v1/relay/export" -H "Authorization: Bearer $ALICE_TOKEN" -H 'Content-Type: application/json' -d "{\"colony_id\":\"$EARTH_ID\",\"to_colony_id\":\"$MARS_ID\"}")
+curl -sS -X POST "$BASE_URL/api/v1/relay/import" -H "Authorization: Bearer $BOB_TOKEN" -H 'Content-Type: application/json' -d "{\"colony_id\":\"$MARS_ID\",\"bundle\":$ORE_BUNDLE}" >/dev/null
+
 curl -sS "$BASE_URL/api/v1/trades" -H "Authorization: Bearer $TOKEN"

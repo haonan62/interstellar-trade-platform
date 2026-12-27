@@ -1,12 +1,15 @@
 import { useState } from 'react'
 import { InputAdornment, MenuItem, TextField } from '@mui/material'
-import { useAction, useDirectory } from '../../api/queries'
+import { useAction, useDirectory, useStock } from '../../api/queries'
 import { useSession } from '../../auth/SessionProvider'
 import { isSuperAdmin } from '../../auth/permissions'
 import FormDialog from '../../components/FormDialog'
 import { useNotify } from '../../components/Notifications'
 import { peerName } from '../../lib/card'
+import { assetKey, formatQuantity, parseQuantity } from '../../lib/stock'
 import { createOffer } from './signedActions'
+
+const UNLISTED = 'unlisted'
 
 const TTL_OPTIONS = [
   { label: 'Default (7 days)', value: 0 },
@@ -27,7 +30,7 @@ export default function CreateOfferDialog({ open, onClose }) {
   const { user } = useSession()
   const notify = useNotify()
   const dir = useDirectory()
-  const initial = { seller_user_id: isSuperAdmin(user) ? '' : (user?.id ?? ''), buyer_address: '', asset: '', price: '', ttl_seconds: 0, settle_within_seconds: 0 }
+  const initial = { seller_user_id: isSuperAdmin(user) ? '' : (user?.id ?? ''), buyer_address: '', item: '', quantity: '', asset: '', price: '', ttl_seconds: 0, settle_within_seconds: 0 }
   const [form, setForm] = useState(initial)
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value })
 
@@ -44,6 +47,14 @@ export default function CreateOfferDialog({ open, onClose }) {
       .map((p) => [p, peerName(colony, p, dir.colonies)]),
   )
   const peers = Object.values(peerNames)
+  const stock = useStock()
+  const holdings = (stock.data?.holdings ?? []).filter((h) => h.user_id === form.seller_user_id && h.quantity > 0)
+  // Without stock there is only one choice.
+  const item = form.item || (stock.isLoading || holdings.length ? '' : UNLISTED)
+  const holding = holdings.find((h) => assetKey(h) === item)
+  const quantity = parseQuantity(form.quantity)
+  const badQuantity = form.quantity !== '' && quantity == null
+  const tooMuch = holding && quantity > holding.quantity
   const label = (u) => `${u.display_name || u.username} · ${dir.colonyName(u.colony_id)}`
 
   const create = useAction(
@@ -51,12 +62,13 @@ export default function CreateOfferDialog({ open, onClose }) {
       const body = {
         seller_user_id: form.seller_user_id,
         buyer_address: form.buyer_address.trim(),
-        asset: form.asset.trim(),
         price: Number(form.price),
       }
+      if (holding) body.goods = { origin_colony_id: holding.origin_colony_id, code: holding.code, quantity }
+      else body.asset = form.asset.trim()
       if (form.ttl_seconds) body.ttl_seconds = Number(form.ttl_seconds)
       if (form.settle_within_seconds) body.settle_within_seconds = Number(form.settle_within_seconds)
-      return createOffer(user, body, peerNames)
+      return createOffer(user, body, peerNames, holding && { ...holding, quantity })
     },
     {
       onSuccess: () => {
@@ -68,7 +80,7 @@ export default function CreateOfferDialog({ open, onClose }) {
   )
 
   const price = Number(form.price)
-  const valid = form.seller_user_id && /^.+@.+$/.test(form.buyer_address.trim()) && form.asset.trim() && Number.isInteger(price) && price > 0
+  const valid = form.seller_user_id && /^.+@.+$/.test(form.buyer_address.trim()) && (holding ? quantity != null && !tooMuch : item === UNLISTED && form.asset.trim()) && Number.isInteger(price) && price > 0
 
   return (
     <FormDialog
@@ -78,7 +90,7 @@ export default function CreateOfferDialog({ open, onClose }) {
         onClose()
       }}
       title="New trade offer"
-      description={`${user?.signs_on_device ? 'You sign the offer with the key in this browser' : 'The seller signs the offer'}; the buyer's funds move into escrow when they accept.`}
+      description={`${user?.signs_on_device ? 'You sign the offer with the key in this browser' : 'The seller signs the offer'}; the buyer's funds move into escrow when they accept. Goods from stock are set aside until the trade is decided.`}
       submitLabel="Create offer"
       onSubmit={() => create.mutate()}
       pending={create.isPending}
@@ -86,7 +98,7 @@ export default function CreateOfferDialog({ open, onClose }) {
       disabled={!valid}
       maxWidth="sm"
     >
-      <TextField select label="Seller" value={form.seller_user_id} onChange={set('seller_user_id')} disabled={!isSuperAdmin(user)}>
+      <TextField select label="Seller" value={form.seller_user_id} onChange={(e) => setForm({ ...form, seller_user_id: e.target.value, item: '', quantity: '' })} disabled={!isSuperAdmin(user)}>
         {sellers.map((u) => (
           <MenuItem key={u.id} value={u.id}>
             {label(u)}
@@ -105,9 +117,42 @@ export default function CreateOfferDialog({ open, onClose }) {
         }
         slotProps={{ htmlInput: { autoCapitalize: 'none', autoCorrect: 'off', spellCheck: false } }}
       />
-      <TextField label="Asset" value={form.asset} onChange={set('asset')} placeholder="e.g. habitat-design-v2" slotProps={{ htmlInput: { maxLength: 200 } }} />
       <TextField
-        label="Price"
+        select
+        label="What is sold"
+        value={item}
+        onChange={(e) => setForm({ ...form, item: e.target.value, quantity: '' })}
+        disabled={!seller}
+        helperText={item === UNLISTED ? 'Only a description. No colony keeps track of it or checks that it is delivered.' : undefined}
+      >
+        {holdings.map((h) => (
+          <MenuItem key={assetKey(h)} value={assetKey(h)}>
+            {h.name} ({h.code}) from {h.origin_name} · {formatQuantity(h.quantity, h.unit)} in stock
+          </MenuItem>
+        ))}
+        <MenuItem value={UNLISTED}>Unlisted item</MenuItem>
+      </TextField>
+      {item === UNLISTED && (
+        <TextField
+          label="Description"
+          value={form.asset}
+          onChange={set('asset')}
+          placeholder="e.g. habitat-design-v2"
+          slotProps={{ htmlInput: { maxLength: 200 } }}
+        />
+      )}
+      {holding && (
+        <TextField
+          label="Quantity"
+          value={form.quantity}
+          onChange={set('quantity')}
+          error={badQuantity || !!tooMuch}
+          helperText={badQuantity ? 'A whole number from 1' : tooMuch ? `The seller has only ${formatQuantity(holding.quantity, holding.unit)}` : ' '}
+          slotProps={{ htmlInput: { inputMode: 'numeric' }, input: { endAdornment: <InputAdornment position="end">{holding.unit}</InputAdornment> } }}
+        />
+      )}
+      <TextField
+        label={holding ? 'Price for all of it' : 'Price'}
         type="number"
         value={form.price}
         onChange={set('price')}

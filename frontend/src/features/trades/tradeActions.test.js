@@ -18,6 +18,8 @@ describe('tradeActions', () => {
     ['super admin on the seller record', root, record('seller', 'offered'), ['withdraw']],
     ['super admin on the buyer record', root, record('buyer', 'accepted'), ['requestRefund', 'forceRefund']],
     ['nothing once credited', seller, record('seller', 'credited'), []],
+    ['seller releases the goods of an expired offer', seller, record('seller', 'expired', { goods_locked: true }), ['release']],
+    ['nothing if they are released', seller, record('seller', 'expired', { goods: {} }), []],
     ['nothing on an expired offer', buyer, record('buyer', 'expired'), []],
   ])('%s', (_, user, trade, want) => expect(allowed(user, trade)).toEqual(want))
 

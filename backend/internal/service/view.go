@@ -317,6 +317,15 @@ func toColonyView(colony *domain.Colony) domain.ColonyView {
 }
 func toTradeView(trade *domain.Trade) domain.TradeView {
 	view := domain.TradeView{ID: trade.ID, ColonyID: trade.ColonyID, Side: trade.Side(), Asset: trade.Asset, Price: trade.Price, SellerUserID: trade.SellerUserID, SellerName: trade.SellerName, SellerColonyID: trade.SellerColonyID, SellerColonyName: trade.SellerColonyName, BuyerUserID: trade.BuyerUserID, BuyerName: trade.BuyerName, BuyerColonyID: trade.BuyerColonyID, BuyerColonyName: trade.BuyerColonyName, Status: trade.Status, CreatedAt: trade.CreatedAt, AcceptedAt: trade.AcceptedAt, SettledAt: trade.SettledAt, CompletedAt: trade.CompletedAt, OfferEnvelopeID: trade.OfferEnvelopeID, AcceptanceEnvelopeID: trade.AcceptanceEnvelopeID, SettlementEnvelopeID: trade.SettlementEnvelopeID, ExpiresAt: trade.ExpiresAt, SettleBy: trade.SettleBy, RefundedAt: trade.RefundedAt, ForceRefundedAt: trade.ForceRefundedAt, Reason: trade.Reason}
+	if g := trade.Goods; g != nil {
+		view.Goods, view.GoodsLocked = &domain.GoodsView{Goods: *g}, trade.GoodsLocked
+		switch g.OriginColonyID {
+		case trade.SellerColonyID:
+			view.Goods.OriginName = trade.SellerColonyName
+		case trade.BuyerColonyID:
+			view.Goods.OriginName = trade.BuyerColonyName
+		}
+	}
 	if view.BuyerName == "" {
 		view.BuyerName = trade.BuyerUsername
 	}

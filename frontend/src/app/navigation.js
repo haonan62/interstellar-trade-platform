@@ -1,6 +1,7 @@
 import DashboardOutlined from '@mui/icons-material/DashboardOutlined'
 import SwapHorizOutlined from '@mui/icons-material/SwapHorizOutlined'
 import AccountBalanceWalletOutlined from '@mui/icons-material/AccountBalanceWalletOutlined'
+import Inventory2Outlined from '@mui/icons-material/Inventory2Outlined'
 import ReceiptLongOutlined from '@mui/icons-material/ReceiptLongOutlined'
 import SatelliteAltOutlined from '@mui/icons-material/SatelliteAltOutlined'
 import FactCheckOutlined from '@mui/icons-material/FactCheckOutlined'
@@ -20,6 +21,7 @@ export const NAV_SECTIONS = [
     items: [
       { to: '/trades', label: 'Trades', icon: SwapHorizOutlined },
       { to: '/accounts', label: 'Accounts', icon: AccountBalanceWalletOutlined },
+      { to: '/stock', label: 'Stock', icon: Inventory2Outlined },
       { to: '/ledger', label: 'Ledger', icon: ReceiptLongOutlined },
     ],
   },

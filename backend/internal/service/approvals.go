@@ -13,8 +13,8 @@ import (
 //
 // Always dual-control: force_refund (it creates money the seller colony may also
 // have credited, so a second human must confirm out-of-band that the seller did
-// not credit). Optional per colony: mint, higher credit limits, payments
-// by peers, and policy changes while enabled.
+// not credit). Optional per colony: mint, stock changes, higher credit
+// limits, payments by peers, and policy changes while enabled.
 
 // guardAdminAccess stops a colony admin from handing themself a second admin
 // identity (creating, promoting, reactivating or resetting a colony_admin) in a
@@ -173,7 +173,7 @@ func (s *Service) DecideApproval(token, actionID string, approve bool) (domain.P
 	if err != nil {
 		return domain.PendingAction{}, err
 	}
-	return updateColony(s, token, colonyID, storage.Scope{Actions: []string{actionID}}, func(state *domain.AppState, actor *domain.User, colony *domain.Colony) (domain.PendingAction, error) {
+	return updateColony(s, token, colonyID, storage.Scope{Actions: []string{actionID}, Stock: true}, func(state *domain.AppState, actor *domain.User, colony *domain.Colony) (domain.PendingAction, error) {
 		pa := state.PendingActions[actionID]
 		if pa == nil {
 			return domain.PendingAction{}, domain.NotFound("approval not found")
@@ -222,6 +222,10 @@ func (s *Service) DecideApproval(token, actionID string, approve bool) (domain.P
 				}
 			case "payment":
 				if err := applyPayment(colony, PaymentRequest{PeerColonyID: pa.PeerColonyID, Amount: pa.Amount, Kind: pa.PaymentKind, Reference: pa.Reference}, pa.ProposedBy, actor.ID); err != nil {
+					return domain.PendingAction{}, err
+				}
+			case stockAdd, stockRemove, stockAssign:
+				if err := applyStock(state, colony, pa.Type, pa.UserID, pa.Asset.Key(), pa.Amount, pa.Reference, pa.ProposedBy, actor.ID); err != nil {
 					return domain.PendingAction{}, err
 				}
 			default:

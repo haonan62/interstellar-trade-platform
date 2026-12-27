@@ -38,6 +38,7 @@ Compatibility notes
 
 - **Credit limits** (`POST /colonies/{id}/credit-limit`): what a peer may owe the colony after offsetting mutual debts and payments. An acceptance that would exceed it is refunded. `POST /colonies/{id}/trust` needs `credit_limit` for a new link; see [economy-design.md](economy-design.md).
 - **Payments and statements** (`POST /colonies/{id}/payments`, `/statement`): debts are paid outside the platform and recorded by the creditor, with a second administrator under dual control. Statements show both colonies whether their records agree. Neither changes a user's balance.
+- **Stock** (`POST /colonies/{id}/assets`, `/stock/add`, `/stock/remove`, `GET /stock`): an administrator defines asset types and adds or removes what a user holds, with a reason and, under dual control, a second administrator. Goods in an offer are locked and change hands together with the payment. Both colonies must be upgraded before they trade stock; an older one holds such offers. See [economy-design.md](economy-design.md).
 - **Trust revocation** (`POST /colonies/{id}/trust/revoke`): new offers and acceptances stop at once. Trades in progress wind down: an acceptance not yet credited is refunded, settlements and refunds are still imported, and offers in a bundle are skipped without failing it.
 - **Separate trade records**: each colony has its own record of a trade and learns the rest from messages; see [colony-separation-design.md](colony-separation-design.md) for the states. In the API, a trade has `colony_id` and `side`, and users see only their own colony's record. A super_admin sees both and must pass `?colony_id=` to `GET /trades/{id}` or `POST /trades/{id}/cancel` when both are possible.
 - **One colony per operation**: see step 4 in [colony-separation-design.md](colony-separation-design.md). `GET /users` now lists only the caller's colony, `GET /colonies` shows only the card of other colonies (`card_only`), and dashboard counts cover the caller's colony. A super_admin still sees everything. Exporting to a colony that was never trusted is a 404.
@@ -46,7 +47,7 @@ Compatibility notes
 - **Settle-by date**: `settle_within_seconds` (default 30 days after expiry). Older offers use the default.
 - **Force refund**: mints new money for the buyer against the colony's cap and leaves the payment in escrow. A later refund cancels the mint (`mint_cancelled` in the ledger); a later settlement leaves it in place.
 - **Local books**: each colony writes only its own claims and obligations, and must satisfy balances + escrow = minted + claims - obligations on its own. A buyer colony now records its obligation when it imports the settlement. `net_obligations` in the API therefore rises later than `net_claims`; the difference is settlements in transit. Upgrades correct payments in transit once (PostgreSQL migration 003, `meta.books_version` in the state file).
-- **Integrity check**: ledgers, mint totals, each colony's books and money conservation are re-verified at start-up and on a timer. The chain is not keyed, so this finds corruption and careless edits, not an attacker who rewrites the whole chain.
+- **Integrity check**: ledgers, mint totals, each colony's books of money and stock, and money conservation are re-verified at start-up and on a timer. The chain is not keyed, so this finds corruption and careless edits, not an attacker who rewrites the whole chain.
 
 ## Original proposal (kept for reference)
 
@@ -62,7 +63,7 @@ New statuses: `expired`, `cancelled`, `refunded`; new envelope types: `cancel_re
 Needs per-colony `minted_total` + `mint_cap` fields and a `pending_mints` collection (second admin approves). Per-mint limit is already enforced.
 
 ### C. Asset / delivery leg
-Proposal: documented **non-goal** for now. Trades are payment-for-label only; ownership and delivery need an asset registry and a delivery-confirmation envelope, which is a separate design.
+Done for goods from stock, see [economy-design.md](economy-design.md); the original proposal was: documented **non-goal** for now. Trades are payment-for-label only; ownership and delivery need an asset registry and a delivery-confirmation envelope, which is a separate design.
 
 ## Verification (run on 2026-10-14)
 See the phase report: `go vet`, `go test -race`, golangci-lint v1.64.8 and the demo flow all pass; issue 3 tests still fail by design (Phase 3).

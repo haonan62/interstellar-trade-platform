@@ -1,6 +1,6 @@
-# A real economy: credit limits, netting and assets (design, partly implemented)
+# A real economy: credit limits, netting and assets (implemented)
 
-Status: steps 1 and 2 are implemented; steps 3 and 4 are open. The six decisions at the end were made on 2026-12-27.
+Status: all four steps are implemented. The six decisions at the end were made on 2026-12-27.
 
 ## Problem
 
@@ -100,7 +100,7 @@ A debtor whose payment is never recorded can only complain: the platform cannot 
 
 **Not included: netting across three or more colonies.** If Earth owes Mars, Mars owes Venus and Venus owes Earth, all three debts could shrink. That needs three colonies to commit together over slow links, where one missing answer blocks the others. Recorded payments can do the same by hand.
 
-## 3. Assets
+## 3. Assets (done)
 
 ### What an asset is
 
@@ -108,6 +108,7 @@ A colony keeps **stock**: whole units of an asset type held by a user.
 
 - An asset type has an origin colony, a code, a name and a unit, for example `Earth / ORE`, "Iron ore", kg. Earth's ore and Mars's ore are different types and never mix.
 - An administrator adds stock (mined, delivered) and removes it (used, lost). Both are in the ledger, and need a second administrator under dual control, like minting.
+- A type cannot be changed or deleted, because stock and signed offers refer to it.
 - Stock received in a trade can be sold on. The type keeps its origin.
 
 The origin is a label, not a guarantee. Mars could claim to hold Earth ore that never existed. As with money, a buyer relies on the colony it buys from, and administrators decide which colonies to trust. A guarantee would need the origin colony to confirm every resale, at the speed of light.
@@ -126,15 +127,19 @@ The seller's colony already decides the payment, so it decides the goods in the 
 
 Each colony changes payment and goods in one transaction. A lost bundle delays the trade; it cannot leave one side with both.
 
-**Expired offers.** An acceptance signed in time is still credited until the settle-by date, 30 days after expiry by default. The goods must stay locked until then, or there would be nothing to deliver. The regular sweep, which today only closes open offers, then also unlocks the goods of expired ones after that date. So that this is not a trap, a seller can release an expired offer early. An acceptance that arrives later is then refunded. This is a new transition, `expired -> withdrawn`.
+**Expired offers.** An acceptance signed in time is still credited until the settle-by date, 30 days after expiry by default. The goods must stay locked until then, or there would be nothing to deliver. The regular sweep, which closes open offers, also unlocks the goods of expired ones after that date. So that this is not a trap, a seller can release an expired offer early. An acceptance that arrives later is then refunded. This is a new transition, `expired -> withdrawn`.
 
-**Force refunds.** After a force refund, the settlement can still arrive. The buyer has their money back, so giving them the goods too would be wrong. The goods then belong to the colony, which paid for them with new money, and an administrator assigns them.
+**Force refunds.** After a force refund, the settlement can still arrive. The buyer has their money back, so giving them the goods too would be wrong. The goods then belong to the colony, which paid for them with new money, and an administrator assigns them (Stock page, `POST /stock/assign`; a second administrator under dual control).
+
+**Types of other colonies.** The buyer's colony adds the type to its books when the buyer accepts, so nothing can stand in the way of the settlement. An offer is rejected, and the goods go back to the seller, if it describes a known type differently (another name or unit), if it claims a type of the buyer's own colony that does not exist, or if the buyer's colony has reached the limit of 1,000 types.
 
 **Books for each asset type**, checked by the integrity check like money:
 
 ```
 held by users + held by the colony + locked = added - removed + received - sent
 ```
+
+The totals must also match the ledger, and what is locked, sent and received must match the trade records.
 
 Between two colonies, sent minus received equals the settlements in transit.
 
@@ -143,8 +148,9 @@ Between two colonies, sent minus received equals the settlements in transit.
 The seller must sign what is sold. `itp/offer/v3` has the fields of v2, and replaces `asset` by origin, code, name, unit and quantity. The price is for the whole lot. An acceptance names the offer by its hash, so it does not change.
 
 - v2 offers stay valid, for trades in progress and for unlisted items (decision 6).
-- The device script and the browser signing need the new format.
-- An older peer holds a v3 offer as invalid. **Upgrade both colonies before trading stock.**
+- The browser and [sign-example.mjs](../scripts/sign-example.mjs) check origin, code, unit and quantity before they sign.
+- An unlisted item can have any text, also one that looks like goods from stock, so the pages always mark it as unlisted.
+- An older peer holds a v3 offer as invalid. **Upgrade both colonies before trading stock.** The held offer can be retried after the upgrade.
 
 ## Storage
 
@@ -171,8 +177,8 @@ After recovery, both statements agree and nothing is locked for a finished trade
 
 1. **Credit limits (done).** Position, limit, the two checks at the seller's colony, dual control and the Colonies page. No protocol change, and it closes the largest gap.
 2. **Statements and payments (done).** Two new messages, the comparison, the new integrity line and the buyer's warning, which needs the shared limit. An older peer holds both messages, so an administrator there has to retry the held payments after its upgrade.
-3. **Stock.** Asset types, adding and removing, the books and a Stock page. No trading yet.
-4. **Trading stock.** `itp/offer/v3`, locking, delivery with the settlement, early release and the force-refund rule.
+3. **Stock (done).** Asset types, adding and removing, the books and a Stock page. With a state file, going back to an older version drops the stock; PostgreSQL keeps it.
+4. **Trading stock (done).** `itp/offer/v3`, locking, delivery with the settlement, early release and the force-refund rule. Do not go back to an older version once goods have been offered: it does not know them and would credit or refund a trade without moving them.
 
 Steps 1 and 2 are useful without 3 and 4, and the other way round.
 

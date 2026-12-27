@@ -5,6 +5,7 @@ import Mono from '../../components/Mono'
 import { useTrade } from '../../api/queries'
 import { TRADE_STATUS, TRADE_STEPS } from '../../lib/constants'
 import { formatAmount, formatDateTime } from '../../lib/format'
+import { describeItem } from '../../lib/stock'
 
 function Field({ label, children }) {
   return (
@@ -48,7 +49,7 @@ export default function TradeDetailDrawer({ trade, onClose, actions }) {
               <Typography variant="overline" color="text.secondary">
                 Trade
               </Typography>
-              <Typography variant="h5">{trade.asset}</Typography>
+              <Typography variant="h5" sx={{ overflowWrap: 'anywhere' }}>{trade.goods ? describeItem(trade) : trade.asset}</Typography>
               <Box sx={{ mt: 1 }}>
                 <TradeStatusChip status={trade.status} />
               </Box>
@@ -79,7 +80,18 @@ export default function TradeDetailDrawer({ trade, onClose, actions }) {
             </Alert>
           )}
 
+          {trade.goods_locked && trade.status === 'expired' && (
+            <Alert severity="info" sx={{ my: 2 }}>
+              The goods stay set aside until {formatDateTime(trade.settle_by)}, because the buyer may have accepted in time.
+            </Alert>
+          )}
+
           <Divider sx={{ my: 2 }} />
+          {trade.goods ? (
+            <Field label="Origin of the goods">{trade.goods.origin_name || <Mono value={trade.goods.origin_colony_id} copy />}</Field>
+          ) : (
+            <Field label="Item">Unlisted: a description only, no colony keeps track of it</Field>
+          )}
           <Field label="Record of">{trade.side === 'seller' ? trade.seller_colony_name : trade.buyer_colony_name}</Field>
           <Field label="Price">
             <strong>{formatAmount(trade.price)} credits</strong>

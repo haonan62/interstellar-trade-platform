@@ -21,6 +21,7 @@ type ColonyIntegrity struct {
 	Problem  string `json:"problem,omitempty"`
 	// Books checks the colony's own money without looking at any other colony.
 	Books ColonyBooks `json:"books"`
+	Stock StockBooks  `json:"stock"`
 }
 
 // ColonyBooks must satisfy balances + escrow == minted + claims - obligations.
@@ -120,7 +121,7 @@ func (m *MoneyIntegrity) Check() {
 func (r *IntegrityReport) Finish() {
 	r.OK = r.Money == nil || r.Money.Problem == ""
 	for _, c := range r.Colonies {
-		r.OK = r.OK && c.Problem == "" && c.Books.Problem == ""
+		r.OK = r.OK && c.Problem == "" && c.Books.Problem == "" && c.Stock.Problem == ""
 	}
 }
 
@@ -132,6 +133,9 @@ func (r *IntegrityReport) Err() error {
 		}
 		if c.Books.Problem != "" {
 			return fmt.Errorf("colony %s: %s", c.ColonyID, c.Books.Problem)
+		}
+		if c.Stock.Problem != "" {
+			return fmt.Errorf("colony %s: %s", c.ColonyID, c.Stock.Problem)
 		}
 	}
 	if r.Money != nil && r.Money.Problem != "" {
@@ -147,10 +151,13 @@ type LedgerVerifier struct {
 	seq      int64
 	prev     string
 	minted   int64
+	stock    stockTotals
 	problem  string
 }
 
-func NewLedgerVerifier(colonyID string) *LedgerVerifier { return &LedgerVerifier{colonyID: colonyID} }
+func NewLedgerVerifier(colonyID string) *LedgerVerifier {
+	return &LedgerVerifier{colonyID: colonyID, stock: stockTotals{}}
+}
 
 // Add verifies the next entry and reports whether to continue.
 func (v *LedgerVerifier) Add(e *LedgerEntry) bool {
@@ -167,6 +174,7 @@ func (v *LedgerVerifier) Add(e *LedgerEntry) bool {
 	default:
 		v.seq, v.prev = e.Seq, e.Hash
 		v.minted += MintedBy(e)
+		v.stock.add(e)
 		return true
 	}
 	return false
@@ -199,6 +207,8 @@ func (v *LedgerVerifier) Finish(c *Colony) ColonyIntegrity {
 			v.problem = "last_ledger_hash does not match the last ledger entry"
 		case c.MintedTotal != v.minted:
 			v.problem = fmt.Sprintf("minted_total %d != %d minted according to the ledger", c.MintedTotal, v.minted)
+		default:
+			v.problem = v.stock.compare(c)
 		}
 	}
 	return ColonyIntegrity{ColonyID: v.colonyID, Entries: v.seq, Problem: v.problem}

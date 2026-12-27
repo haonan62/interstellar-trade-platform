@@ -19,14 +19,16 @@ type pgOrig struct {
 	actions   map[string]string
 	locked    map[string]bool // colonies loaded for update (accounts/ledger/outbox are ours)
 	accounts  map[[2]string]int64
-	outbox    map[string]string    // envelope id -> colony id
-	processed map[[2]string]bool   // (colony, envelope)
-	held      map[[2]string]string // (colony, envelope) -> doc
+	assets    map[[2]string]domain.AssetType // (colony, asset)
+	stock     map[[3]string]int64            // (colony, user, asset)
+	outbox    map[string]string              // envelope id -> colony id
+	processed map[[2]string]bool             // (colony, envelope)
+	held      map[[2]string]string           // (colony, envelope) -> doc
 	_         struct{}
 }
 
 func newOrig() *pgOrig {
-	return &pgOrig{colonies: map[string]string{}, users: map[string]string{}, sessions: map[string]string{}, trades: map[string]string{}, actions: map[string]string{}, locked: map[string]bool{}, accounts: map[[2]string]int64{}, outbox: map[string]string{}, processed: map[[2]string]bool{}, held: map[[2]string]string{}}
+	return &pgOrig{colonies: map[string]string{}, users: map[string]string{}, sessions: map[string]string{}, trades: map[string]string{}, actions: map[string]string{}, locked: map[string]bool{}, accounts: map[[2]string]int64{}, assets: map[[2]string]domain.AssetType{}, stock: map[[3]string]int64{}, outbox: map[string]string{}, processed: map[[2]string]bool{}, held: map[[2]string]string{}}
 }
 
 type idSet map[string]bool
@@ -58,12 +60,13 @@ func jsonOf(v any) string { b, _ := json.Marshal(v); return string(b) }
 
 func colonyHeader(c *domain.Colony) *domain.Colony {
 	h := *c
+	h.Assets, h.Stock = nil, nil // tables of their own
 	h.Accounts, h.Ledger, h.Outbox, h.ProcessedEnvelopes, h.Held = nil, nil, nil, nil, nil
 	return &h
 }
 
 // load builds the working AppState for sc. Lock order is always: advisory ->
-// colonies (sorted) -> users -> trades -> actions -> sessions -> accounts, so
+// colonies (sorted) -> users -> trades -> actions -> sessions -> accounts -> stock, so
 // concurrent requests can never deadlock.
 func (p *pgStore) load(ctx context.Context, tx *sql.Tx, sc Scope, write bool) (*domain.AppState, *pgOrig, error) {
 	st := newEmptyState()
@@ -248,6 +251,17 @@ func (p *pgStore) load(ctx context.Context, tx *sql.Tx, sc Scope, write bool) (*
 		}
 	}
 
+	if sc.StockLimit > 0 {
+		holdings, err := p.listStock(ctx, tx, st, actor, sc.StockLimit)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, r := range holdings {
+			st.Colonies[r.colonyID].SetStock(r.userID, r.key, r.quantity)
+			users.add(r.userID)
+		}
+	}
+
 	if len(users) > 0 {
 		rows, err := tx.QueryContext(ctx, `SELECT id, doc::text FROM users WHERE id = ANY($1)
 			AND ($2 = '' OR colony_id IN ($2, '') OR id = ANY($3) OR doc->'roles' @> '"super_admin"') ORDER BY id`+lockSuffix, users.list(), sc.Colony, callers)
@@ -376,6 +390,12 @@ func (p *pgStore) load(ctx context.Context, tx *sql.Tx, sc Scope, write bool) (*
 			if _, ok := col.Accounts[r.u]; !ok {
 				col.Accounts[r.u] = &domain.Account{UserID: r.u, ColonyID: r.c, Balance: r.b}
 			}
+		}
+	}
+
+	if all || sc.Stock {
+		if err := p.loadStock(ctx, tx, st, o, users.list(), lockSuffix); err != nil {
+			return nil, nil, err
 		}
 	}
 

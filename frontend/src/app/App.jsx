@@ -18,6 +18,7 @@ import { theme } from './theme'
 const DashboardPage = lazy(() => import('../features/dashboard/DashboardPage'))
 const TradesPage = lazy(() => import('../features/trades/TradesPage'))
 const AccountsPage = lazy(() => import('../features/accounts/AccountsPage'))
+const StockPage = lazy(() => import('../features/stock/StockPage'))
 const LedgerPage = lazy(() => import('../features/ledger/LedgerPage'))
 const RelayPage = lazy(() => import('../features/relay/RelayPage'))
 const ApprovalsPage = lazy(() => import('../features/approvals/ApprovalsPage'))
@@ -93,6 +94,7 @@ function AppRoutes() {
         <Route index element={<DashboardPage />} />
         <Route path="trades" element={<TradesPage />} />
         <Route path="accounts" element={<AccountsPage />} />
+        <Route path="stock" element={<StockPage />} />
         <Route path="ledger" element={<LedgerPage />} />
         <Route path="relay" element={<Guard allow={canRelay}><RelayPage /></Guard>} />
         <Route path="approvals" element={<Guard allow={isAdmin}><ApprovalsPage /></Guard>} />

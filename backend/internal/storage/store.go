@@ -42,6 +42,7 @@ type Scope struct {
 	Escrow       bool     // with Colony: its trades whose payment is in escrow
 	Actions      []string // pending actions; their colony/trade/user/proposer are added
 	Colonies     []string // locked (FOR UPDATE) when writing
+	Stock        bool     // asset types of the loaded colonies, and what the loaded users hold
 	Outbox       bool     // unconfirmed messages of the loaded colonies (writes always load them)
 	EnvelopeIDs  []string // processed-envelope lookups for the loaded colonies
 
@@ -53,6 +54,7 @@ type Scope struct {
 
 	TradesForActor int // up to N trades visible to the token's user, newest first
 	AccountsLimit  int // up to N accounts visible to the token's user
+	StockLimit     int // with ColonyHeaders: asset types and up to N holdings visible to the token's user
 	Counts         bool
 	Lock           string // transaction-scoped advisory lock name
 	PruneSessions  bool   // delete expired sessions in the same transaction
@@ -80,7 +82,7 @@ type LedgerQuery struct {
 func (sc Scope) isAll() bool {
 	return sc.All || (sc.Colony == "" && len(sc.Tokens) == 0 && len(sc.UserSessions) == 0 && len(sc.Users) == 0 && len(sc.Usernames) == 0 &&
 		len(sc.Trades) == 0 && len(sc.Actions) == 0 && len(sc.Colonies) == 0 && len(sc.EnvelopeIDs) == 0 &&
-		!sc.ColonyHeaders && !sc.AllUsers && !sc.AllActions && sc.TradesForActor == 0 && sc.AccountsLimit == 0 &&
+		!sc.ColonyHeaders && !sc.AllUsers && !sc.AllActions && sc.TradesForActor == 0 && sc.AccountsLimit == 0 && sc.StockLimit == 0 &&
 		!sc.Counts && sc.Lock == "" && !sc.PruneSessions && sc.Ledger == nil && len(sc.Bundles) == 0 && sc.BundlesFrom == nil)
 }
 
@@ -185,6 +187,12 @@ func ensureColonyMaps(c *domain.Colony) {
 	}
 	if c.Ledger == nil {
 		c.Ledger = []*domain.LedgerEntry{}
+	}
+	if c.Assets == nil {
+		c.Assets = map[string]*domain.AssetType{}
+	}
+	if c.Stock == nil {
+		c.Stock = map[string]map[string]int64{}
 	}
 	if c.NetObligations == nil {
 		c.NetObligations = map[string]int64{}

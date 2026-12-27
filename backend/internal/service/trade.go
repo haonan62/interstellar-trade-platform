@@ -60,6 +60,9 @@ func (s *Service) CreateOffer(token string, req CreateOfferRequest) (domain.Trad
 		if err := appendLedger(colony, "trade_offer_created", actor.ID, map[string]any{"trade_id": trade.ID, "asset": trade.Asset, "price": trade.Price, "buyer_user_id": trade.BuyerUserID, "buyer_username": trade.BuyerUsername, "buyer_colony_id": trade.BuyerColonyID, "envelope_id": env.ID, "expires_at": trade.ExpiresAt, "settle_by": trade.SettleBy}); err != nil {
 			return domain.TradeView{}, domain.InternalErr(err.Error())
 		}
+		if err := lockGoods(colony, trade, actor.ID); err != nil {
+			return domain.TradeView{}, err
+		}
 		return toTradeView(trade), nil
 	})
 }
@@ -103,6 +106,9 @@ func readSignedOffer(req CreateOfferRequest) (out CreateOfferRequest, id string,
 		SellerUserID: p.SellerUserID, BuyerUserID: p.BuyerUserID, Asset: p.Asset, Price: p.Price, Signed: signed,
 		TTLSeconds: int64(expires.Sub(created) / time.Second), SettleWithinSeconds: int64(settleBy.Sub(expires) / time.Second),
 	}
+	if g := p.Goods; g != nil {
+		out.Goods = &GoodsRequest{OriginColonyID: g.OriginColonyID, Code: g.Code, Quantity: g.Quantity}
+	}
 	if p.BuyerUserID == "" {
 		out.BuyerAddress = p.BuyerUsername + "@" + p.BuyerColonyID
 	}
@@ -110,7 +116,7 @@ func readSignedOffer(req CreateOfferRequest) (out CreateOfferRequest, id string,
 }
 
 func offerTerms(t *domain.Trade) *domain.OfferPayload {
-	return &domain.OfferPayload{TradeID: t.ID, Asset: t.Asset, Price: t.Price, SellerUserID: t.SellerUserID, SellerColonyID: t.SellerColonyID, BuyerUserID: t.BuyerUserID, BuyerUsername: t.BuyerUsername, BuyerColonyID: t.BuyerColonyID, CreatedAt: t.CreatedAt, ExpiresAt: t.ExpiresAt, SettleBy: t.SettleBy}
+	return &domain.OfferPayload{TradeID: t.ID, Asset: t.Asset, Goods: t.Goods, Price: t.Price, SellerUserID: t.SellerUserID, SellerColonyID: t.SellerColonyID, BuyerUserID: t.BuyerUserID, BuyerUsername: t.BuyerUsername, BuyerColonyID: t.BuyerColonyID, CreatedAt: t.CreatedAt, ExpiresAt: t.ExpiresAt, SettleBy: t.SettleBy}
 }
 
 type inColonyFunc[T any] func(s *Service, token, colonyID string, sc storage.Scope, fn colonyFunc[T]) (T, error)
@@ -120,8 +126,11 @@ type inColonyFunc[T any] func(s *Service, token, colonyID string, sc storage.Sco
 func offer[T any](s *Service, run inColonyFunc[T], token string, req CreateOfferRequest, id string, created time.Time, fn func(*domain.AppState, *domain.User, *domain.Colony, *domain.Trade) (T, error)) (T, error) {
 	var zero T
 	asset := strings.TrimSpace(req.Asset)
-	if asset == "" || !domain.ValidAmount(req.Price) {
-		return zero, domain.BadRequest("asset and a positive price within limits are required")
+	if (asset == "") == (req.Goods == nil) || !domain.ValidAmount(req.Price) {
+		return zero, domain.BadRequest("either asset or goods, and a positive price within limits, are required")
+	}
+	if req.Goods != nil && !domain.ValidAmount(req.Goods.Quantity) {
+		return zero, domain.BadRequest("a positive quantity within limits is required")
 	}
 	if utf8.RuneCountInString(asset) > MaxAssetLen {
 		return zero, domain.BadRequest(fmt.Sprintf("asset must be at most %d characters", MaxAssetLen))
@@ -153,7 +162,7 @@ func offer[T any](s *Service, run inColonyFunc[T], token string, req CreateOffer
 	if err != nil {
 		return zero, err
 	}
-	return run(s, token, colonyID, storage.Scope{Users: []string{req.SellerUserID}, Trades: []string{id}}, func(state *domain.AppState, actor *domain.User, colony *domain.Colony) (T, error) {
+	return run(s, token, colonyID, storage.Scope{Users: []string{req.SellerUserID}, Trades: []string{id}, Stock: req.Goods != nil}, func(state *domain.AppState, actor *domain.User, colony *domain.Colony) (T, error) {
 		seller := state.Users[req.SellerUserID]
 		if seller == nil || seller.ColonyID != colony.ID {
 			return zero, domain.NotFound("seller not found")
@@ -166,6 +175,11 @@ func offer[T any](s *Service, run inColonyFunc[T], token string, req CreateOffer
 		}
 		trade := &domain.Trade{ID: id, ColonyID: colony.ID, Asset: asset, Price: req.Price, SellerUserID: seller.ID, SellerName: seller.DisplayName, SellerColonyID: colony.ID, SellerColonyName: colony.Name, Status: domain.StatusOffered,
 			CreatedAt: created.UTC().Format(time.RFC3339), ExpiresAt: expires.Format(time.RFC3339), SettleBy: expires.Add(settle).Format(time.RFC3339)}
+		if req.Goods != nil {
+			if err := offerGoods(colony, trade, *req.Goods); err != nil {
+				return zero, err
+			}
+		}
 		if err := addressBuyer(colony, trade, buyer, req.BuyerAddress); err != nil {
 			return zero, err
 		}
@@ -271,6 +285,9 @@ func (s *Service) AcceptTrade(token, tradeID string, signed *domain.SignedText) 
 		if err != nil {
 			return domain.TradeView{}, err
 		}
+		if err := registerAsset(colony, trade); err != nil {
+			return domain.TradeView{}, err
+		}
 		// Everything that can fail has been computed; now apply.
 		if err := domain.AdvanceTrade(trade, domain.StatusAccepted); err != nil {
 			return domain.TradeView{}, err
@@ -303,7 +320,7 @@ func acceptance[T any](s *Service, run inColonyFunc[T], token, tradeID string, a
 	if err != nil {
 		return zero, err
 	}
-	return run(s, token, colonyID, storage.Scope{Trades: []string{tradeID}}, func(state *domain.AppState, actor *domain.User, colony *domain.Colony) (T, error) {
+	return run(s, token, colonyID, storage.Scope{Trades: []string{tradeID}, Stock: true}, func(state *domain.AppState, actor *domain.User, colony *domain.Colony) (T, error) {
 		trade := state.Trade(colony.ID, tradeID)
 		if trade == nil {
 			return zero, domain.NotFound("trade not found")
@@ -333,6 +350,9 @@ func acceptance[T any](s *Service, run inColonyFunc[T], token, tradeID string, a
 		}
 		if acc.Balance < trade.Price {
 			return zero, domain.Conflict("insufficient buyer balance")
+		}
+		if reason := misfit(colony, trade.Goods); reason != "" {
+			return zero, domain.Conflict(reason)
 		}
 		return fn(actor, buyer, colony, trade, &domain.AcceptancePayload{TradeID: trade.ID, OfferSHA256: trade.SignedOffer.SHA256(), DebitAmount: trade.Price, SellerColonyID: trade.SellerColonyID, BuyerUserID: buyer.ID, BuyerColonyID: colony.ID, AcceptedAt: at.UTC().Format(time.RFC3339)})
 	})

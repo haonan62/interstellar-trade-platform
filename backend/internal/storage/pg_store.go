@@ -253,8 +253,12 @@ func mapPGError(err error) error {
 func (p *pgStore) dueTrades(now time.Time, limit int) (map[string][]string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), pgTxTimeout)
 	defer cancel()
-	rows, err := p.db.QueryContext(ctx, `SELECT colony_id, id FROM trade_records WHERE status IN ($1, $2) AND expires_at < $3 ORDER BY expires_at LIMIT $4`,
-		domain.StatusOffered, domain.StatusReceived, now.UTC(), limit)
+	// Open offers past their expiry, and expired ones whose goods are still locked
+	// after the settle-by date (written as RFC 3339 in UTC, so text compares).
+	rows, err := p.db.QueryContext(ctx, `(SELECT colony_id, id FROM trade_records WHERE status IN ($1, $2) AND expires_at < $3 ORDER BY expires_at LIMIT $4)
+		UNION ALL
+		(SELECT colony_id, id FROM trade_records WHERE status = 'expired' AND doc->'goods_locked' = 'true' AND doc->>'settle_by' < $5 ORDER BY doc->>'settle_by' LIMIT $4)`,
+		domain.StatusOffered, domain.StatusReceived, now.UTC(), limit, now.UTC().Format(time.RFC3339))
 	if err != nil {
 		return nil, err
 	}

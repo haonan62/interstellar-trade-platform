@@ -38,12 +38,13 @@ settle_by=2026-02-07T00:00:00Z
 ```
 
 - UTF-8, lines separated by a single `\n`, none at the end. Every line is always present, in this order. Values contain no control characters; numbers are plain decimals. Each set of values has exactly one valid text, and anything else is refused.
+- `itp/offer/v3` sells goods from stock. It has the lines of v2, with `asset` replaced by `asset_origin`, `asset_code`, `asset_name`, `asset_unit` and `quantity`. v2 remains for unlisted items.
 - `itp/acceptance/v2`: `trade_id`, `offer_sha256`, `price`, `seller_colony_id`, `buyer_user_id`, `buyer_colony_id`, `accepted_at`. The hash is the hex SHA-256 of the offer's text, so the buyer accepts those terms and no others. It is empty for offers from before signed texts.
 - `itp/cancel/v2`: `trade_id`, `seller_colony_id`, `buyer_user_id`, `buyer_colony_id`, `requested_at`.
 - The signature is Ed25519 over the bytes of the text. The first line keeps a signature for one purpose from being used for another.
 - Both colonies keep the signed offer and acceptance with the trade.
 - Before, the receiver rebuilt JSON and checked the signature against that. This only worked while both sides encoded JSON identically, which Go and JavaScript do not. Such messages are still accepted by their old rules.
-- To change the terms, add a `v3`; do not edit `v2`.
+- To change the terms, add a new version; do not edit an existing one.
 
 **Upgrade both colonies before they exchange bundles.** A version from before signed texts cannot read the new messages: it holds them, and they can be retried there after its upgrade.
 

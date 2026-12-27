@@ -80,23 +80,31 @@ func importOffer(state *domain.AppState, sourceID string, target *domain.Colony,
 		return nil, false, domain.BadRequest("offer has invalid asset or price")
 	}
 	signable := domain.OfferUserSignable{TradeID: p.TradeID, Asset: p.Asset, Price: p.Price, SellerUserID: p.SellerUserID, SellerColonyID: p.SellerColonyID, BuyerUserID: p.BuyerUserID, BuyerColonyID: p.BuyerColonyID, CreatedAt: p.CreatedAt, ExpiresAt: p.ExpiresAt, SettleBy: p.SettleBy, BuyerUsername: p.BuyerUsername}
+	if p.Goods != nil {
+		if err := p.Goods.Valid(); err != nil {
+			return nil, false, err
+		}
+	}
 	if err := verifyPeerUser(state, p.SellerUserID, sourceID, p.Signed, p.SellerPublicKey, signable, p.SellerSignature); err != nil {
 		return nil, false, err
 	}
 	if t := state.Trade(target.ID, p.TradeID); t != nil {
-		if t.ExpiresAt != p.ExpiresAt || t.SettleBy != p.SettleBy || t.Asset != p.Asset || t.Price != p.Price || t.SellerUserID != p.SellerUserID || t.SellerColonyID != p.SellerColonyID || t.BuyerColonyID != p.BuyerColonyID ||
+		if t.ExpiresAt != p.ExpiresAt || t.SettleBy != p.SettleBy || t.Asset != p.Asset || !domain.SameGoods(t.Goods, p.Goods) || t.Price != p.Price || t.SellerUserID != p.SellerUserID || t.SellerColonyID != p.SellerColonyID || t.BuyerColonyID != p.BuyerColonyID ||
 			t.BuyerUsername != p.BuyerUsername || (p.BuyerUserID != "" && t.BuyerUserID != p.BuyerUserID) {
 			return nil, false, domain.BadRequest("offer does not match existing trade")
 		}
 		return t, false, nil
 	}
-	trade := &domain.Trade{ID: p.TradeID, ColonyID: target.ID, Asset: p.Asset, Price: p.Price, SellerUserID: p.SellerUserID, SellerName: p.SellerName, SellerColonyID: sourceID, SellerColonyName: peerName(target, sourceID), BuyerUserID: p.BuyerUserID, BuyerUsername: p.BuyerUsername, BuyerColonyID: target.ID, BuyerColonyName: target.Name, CreatedAt: p.CreatedAt, ExpiresAt: p.ExpiresAt, SettleBy: p.SettleBy, SellerSignature: p.SellerSignature, SignedOffer: p.Signed, OfferEnvelopeID: env.ID, Status: domain.StatusReceived}
+	trade := &domain.Trade{ID: p.TradeID, ColonyID: target.ID, Asset: p.Asset, Goods: p.Goods, Price: p.Price, SellerUserID: p.SellerUserID, SellerName: p.SellerName, SellerColonyID: sourceID, SellerColonyName: peerName(target, sourceID), BuyerUserID: p.BuyerUserID, BuyerUsername: p.BuyerUsername, BuyerColonyID: target.ID, BuyerColonyName: target.Name, CreatedAt: p.CreatedAt, ExpiresAt: p.ExpiresAt, SettleBy: p.SettleBy, SellerSignature: p.SellerSignature, SignedOffer: p.Signed, OfferEnvelopeID: env.ID, Status: domain.StatusReceived}
 	buyer := state.Users[p.BuyerUserID]
 	if p.BuyerUserID == "" {
 		buyer = findUserByUsername(state, NormalizeUsername(p.BuyerUsername))
 	}
 	if buyer == nil || buyer.ColonyID != target.ID || !buyer.Active {
-		return rejectOffer(state, target, trade)
+		return rejectOffer(state, target, trade, "no such buyer in this colony")
+	}
+	if reason := misfit(target, p.Goods); reason != "" {
+		return rejectOffer(state, target, trade, reason)
 	}
 	trade.BuyerUserID, trade.BuyerName = buyer.ID, buyer.DisplayName
 	state.AddTrade(trade)
@@ -106,10 +114,9 @@ func importOffer(state *domain.AppState, sourceID string, target *domain.Colony,
 	return trade, true, nil
 }
 
-// rejectOffer answers an offer for someone who is not an active user here. The
+// rejectOffer answers an offer that nobody here can accept. The
 // record stays so that a repeated offer or its withdrawal is recognised.
-func rejectOffer(state *domain.AppState, target *domain.Colony, trade *domain.Trade) (*domain.Trade, bool, error) {
-	const reason = "no such buyer in this colony"
+func rejectOffer(state *domain.AppState, target *domain.Colony, trade *domain.Trade, reason string) (*domain.Trade, bool, error) {
 	now := domain.NowUTC()
 	env, err := newEnvelope(target, "offer_rejected", trade.SellerColonyID, domain.OfferRejectedPayload{TradeID: trade.ID, SellerColonyID: trade.SellerColonyID, BuyerColonyID: target.ID, Reason: reason, RejectedAt: now}, now)
 	if err != nil {
@@ -190,6 +197,9 @@ func importSettlement(state *domain.AppState, sourceID string, target *domain.Co
 	if err := appendLedger(target, "trade_completed", trade.BuyerUserID, map[string]any{"trade_id": trade.ID, "settlement_envelope_id": env.ID, "completed_at": trade.CompletedAt}); err != nil {
 		return nil, false, domain.InternalErr(err.Error())
 	}
+	if err := receiveGoods(target, trade); err != nil {
+		return nil, false, err
+	}
 	return trade, true, nil
 }
 
@@ -259,6 +269,10 @@ func importRejection(state *domain.AppState, sourceID string, target *domain.Col
 	if trade.BuyerColonyID != sourceID {
 		return nil, false, domain.BadRequest("offer_rejected does not match trade")
 	}
+	if trade.Status == domain.StatusExpired && trade.GoodsLocked { // nobody accepted it
+		trade.Reason = p.Reason
+		return trade, true, releaseGoods(target, trade, "")
+	}
 	if trade.Status != domain.StatusOffered {
 		return trade, false, nil
 	}
@@ -269,7 +283,7 @@ func importRejection(state *domain.AppState, sourceID string, target *domain.Col
 	if err := appendLedger(target, "trade_offer_rejected", trade.SellerUserID, map[string]any{"trade_id": trade.ID, "reason": p.Reason, "envelope_id": env.ID}); err != nil {
 		return nil, false, domain.InternalErr(err.Error())
 	}
-	return trade, true, nil
+	return trade, true, releaseGoods(target, trade, "")
 }
 
 // matchBuyer checks a buyer's message against the seller colony's record.
@@ -323,6 +337,8 @@ func importAcceptance(state *domain.AppState, sourceID string, target *domain.Co
 			refund = "trust was revoked before the acceptance arrived"
 		case !target.AllowsCredit(sourceID, trade.Price):
 			refund = "credit limit reached"
+		case trade.Goods != nil && !trade.GoodsLocked:
+			refund = "the goods were released before the acceptance arrived"
 		}
 	case domain.StatusWithdrawn, domain.StatusRejected:
 		refund = "offer was " + trade.Status + " before the acceptance arrived"
@@ -369,7 +385,7 @@ func importAcceptance(state *domain.AppState, sourceID string, target *domain.Co
 	if err := appendLedger(target, "trade_acceptance_imported", trade.SellerUserID, map[string]any{"trade_id": trade.ID, "acceptance_envelope_id": env.ID, "credited_amount": trade.Price, "new_balance": sellerAcc.Balance, "settlement_envelope_id": settlement.ID}); err != nil {
 		return nil, false, domain.InternalErr(err.Error())
 	}
-	return trade, true, nil
+	return trade, true, sendGoods(target, trade)
 }
 
 // importCancel: a cancel request is only signed after the buyer was debited, so
@@ -404,8 +420,9 @@ func importCancel(state *domain.AppState, sourceID string, target *domain.Colony
 }
 
 // decideRefund records the seller colony's decision NOT to credit the seller and
-// queues a signed refund. No balance changes here: the buyer colony still holds
-// the payment and returns it when it imports the refund.
+// queues a signed refund. Locked goods go back to the seller. No balance changes
+// here: the buyer colony still holds the payment and returns it when it imports
+// the refund.
 func decideRefund(sourceID string, target *domain.Colony, trade *domain.Trade, trigger *domain.Envelope, buyerUserID, reason string) (*domain.Trade, bool, error) {
 	decidedAt := domain.NowUTC()
 	env, err := newEnvelope(target, "refund", sourceID, domain.RefundPayload{TradeID: trade.ID, BuyerUserID: buyerUserID, BuyerColonyID: sourceID, SellerColonyID: target.ID, RefundAmount: trade.Price, Reason: reason, DecidedAt: decidedAt}, decidedAt)
@@ -426,5 +443,5 @@ func decideRefund(sourceID string, target *domain.Colony, trade *domain.Trade, t
 	if err := appendLedger(target, "trade_refund_decided", trade.SellerUserID, map[string]any{"trade_id": trade.ID, "trigger_envelope_id": trigger.ID, "refund_envelope_id": env.ID, "reason": reason}); err != nil {
 		return nil, false, domain.InternalErr(err.Error())
 	}
-	return trade, true, nil
+	return trade, true, releaseGoods(target, trade, "")
 }

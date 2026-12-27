@@ -16,6 +16,7 @@ import { TradeStatusChip } from '../../components/Chips'
 import { QueryError } from '../../components/QueryState'
 import { APPROVAL_TYPE, tradeKey } from '../../lib/constants'
 import { formatAmount, formatRelative } from '../../lib/format'
+import { describeItem } from '../../lib/stock'
 
 const tradeColumns = [
   { field: 'asset', headerName: 'Asset', flex: 1, minWidth: 120, renderCell: ({ value }) => <strong>{value}</strong> },
@@ -45,7 +46,7 @@ function ActionItems({ user }) {
   const items = [
     ...toAccept.map((t) => ({
       key: t.id,
-      primary: `Offer for ${t.asset}: ${formatAmount(t.price)}`,
+      primary: `Offer for ${describeItem(t)}: ${formatAmount(t.price)}`,
       secondary: `From ${t.seller_name} @ ${t.seller_colony_name}`,
       to: '/trades',
       cta: 'Review',

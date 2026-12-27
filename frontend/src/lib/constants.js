@@ -43,6 +43,9 @@ export const APPROVAL_TYPE = {
   policy: 'Policy change',
   credit_limit: 'Credit limit',
   payment: 'Payment by a peer',
+  stock_add: 'Add stock',
+  stock_remove: 'Remove stock',
+  stock_assign: 'Assign goods',
 }
 
 export const APPROVAL_STATUS = {
