@@ -1,6 +1,6 @@
-# Separating the colonies (design, partly implemented)
+# Separating the colonies
 
-Status: steps 1 to 4 are implemented; step 5 is open (2026-12-27). The four decisions at the end were made on 2026-12-27.
+Status: all five steps are implemented (2026-12-27). The four decisions at the end were made on 2026-12-27.
 
 ## Problem
 
@@ -39,7 +39,7 @@ withdrawn | expired | rejected -> refund_decided
 - An offer for someone who is not an active user of the buyer colony is answered with `offer_rejected`; both sides keep a `rejected` record.
 - A signed acceptance or cancel request is the evidence that the buyer was debited. The seller colony always answers it by crediting or refunding, whatever state the offer is in.
 - An acceptance signed before the offer expired is credited even if it arrives later, until the settle-by date in the offer.
-- **Held messages:** a verified message that does not fit the records (unknown trade, or a settlement for a payment that was never made) is held and does not fail the bundle. It is retried when another message about that trade is applied, or by an administrator, who can also discard it. A colony holds at most 500; beyond that, imports that would add one fail.
+- **Held messages:** a verified message that cannot be applied (unknown trade, a settlement for a payment that was never made, or invalid content) is held and does not fail the bundle. It is retried when another message about that trade is applied, or by an administrator, who can also discard it. A colony holds at most 500; beyond that, imports that would add one fail.
 
 ## Money
 
@@ -65,8 +65,25 @@ The obligation is recorded at the settlement import, by the buyer colony itself.
 - An offer carries the seller's public key. The seller colony's signature vouches for it, so the buyer colony needs no access to foreign users. Acceptances and cancel requests carry the buyer's key in the same way.
 - Trust is set up by exchanging a "colony card" (ID, name, public key, fingerprint). An administrator compares the fingerprint over another channel.
 - Each colony checks only its own trust list. This is sufficient: the seller colony trusted the peer when it made the offer, and if it has revoked since, the acceptance is refunded and the refund is still accepted. Trust revocation is what makes this work. The one gap is an offer from before trust was checked at all: accepting it debits the buyer, and the seller colony must trust the peer before it can import the acceptance.
-- **Delivery (last step):** messages get a sequence number per route, and every bundle says how far the sender has received the other direction. Unconfirmed messages are exported again automatically, which replaces noticing a loss by hand.
+- **Delivery:** see below.
 - New fields are optional and omitted when empty, so signatures on existing messages remain valid.
+
+## Confirmed delivery
+
+- A message stays in the outbox, and is part of every export, until the peer confirms it.
+- Each bundle carries a signed **receipt**: the IDs of the latest messages (up to 1000) that arrived from that peer. Every bundle repeats them, so it does not matter which bundles are lost. If more arrived, the rest are sent again and confirmed next time. Receipts are not confirmed themselves.
+- If a bundle is lost, export again; exports are not stored. Confirmed messages are, once each: a colony restored from a backup has lost what it confirmed since, and its peer can download them again (`GET /relay/bundles`).
+- Held messages count as arrived. An offer refused because trust was revoked does not: it is offered again until it expires or is withdrawn.
+- A message made obsolete leaves the outbox early: an expired offer, and an acceptance that the buyer asks to cancel. The cancel request also proves the debit, so the seller colony answers it with a refund, or ignores it if it already credited the payment.
+- An export too large for one bundle continues with the next one and then starts over.
+
+**Why IDs and not sequence numbers**, as first planned: a colony restored from a backup would hand out old numbers again, and the peer's "received up to 10" would confirm messages it never saw. IDs also need no numbering of messages from before the upgrade.
+
+What it does not do:
+- Bundles still travel by hand. Nothing is sent until someone exports, and the Relay page shows what is unconfirmed and since when.
+- Messages for a colony that never answers stay in the outbox.
+- Messages exported before the upgrade are not tracked. Their bundles can still be downloaded (`GET /relay/bundles`).
+- **Upgrade both colonies before exchanging bundles.** An older version refuses a bundle with a receipt, and never confirms anything.
 
 ## Migration
 
@@ -91,7 +108,7 @@ A force-refunded trade needs care: its acceptance may still be waiting for expor
 2. **Self-contained messages (done).** Carry public keys; set up trust with colony cards. A server can already verify and accept an offer from a colony it does not host.
 3. **Separate trade records (done).** The two state machines, `offer_withdrawn` and `offer_rejected`, held messages, settle-by dates, `username@colony`, the migration and the new force refund.
 4. **Enforce it (done).** Every operation that acts for a colony gets a state holding only that colony (`storage.Scope.Colony`, `service/colony.go`), on both stores. Looking for another colony's data finds nothing, and writing it fails. Imports lock one colony. The random-operations test and the main trade flows also run with each colony on a server and database of its own.
-5. **Confirmed delivery.** Sequence numbers and automatic re-export.
+5. **Confirmed delivery (done).** Receipts and automatic re-export. After random losses, the random-operations test delivers a few bundles in each direction and requires that every message is confirmed and no payment is left in escrow.
 
 What still spans colonies on one server, on purpose:
 - Logins: usernames are unique per server, and a super_admin acts for every colony on it.

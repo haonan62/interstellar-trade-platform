@@ -36,7 +36,7 @@ func (f *fixture) read(t *testing.T, fn func(*domain.AppState)) {
 		if srv == nil {
 			continue
 		}
-		if _, err := storage.StoreRead(srv.svc.Store(), func(s *domain.AppState) (struct{}, error) {
+		if _, err := storage.StoreReadScoped(srv.svc.Store(), storage.Scope{All: true, Outbox: true}, func(s *domain.AppState) (struct{}, error) {
 			if all == nil {
 				cp := *s
 				cp.Colonies, cp.Users, cp.Trades = maps.Clone(s.Colonies), maps.Clone(s.Users), maps.Clone(s.Trades)

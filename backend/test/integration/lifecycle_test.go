@@ -129,16 +129,16 @@ func TestCancelRequestRefundsAndLateAcceptanceIsIgnored(t *testing.T) {
 	if got := f.balance(t, f.mars, f.buyer); got != 900 {
 		t.Fatalf("buyer balance %d", got)
 	}
+	late := f.export(t, f.mars, f.earth) // carries the acceptance, arrives last
 	f.requestCancel(t, tr.ID)
 	if got := f.balance(t, f.mars, f.buyer); got != 900 {
 		t.Fatalf("buyer refunded locally before seller decision: %d", got)
 	}
-	all := f.export(t, f.mars, f.earth)
-	if len(all.Messages) != 2 {
-		t.Fatalf("want acceptance+cancel, got %d", len(all.Messages))
+	cancel := f.export(t, f.mars, f.earth)
+	if len(cancel.Messages) != 1 || cancel.Messages[0].Type != "cancel_request" {
+		t.Fatalf("the request must replace the unconfirmed acceptance: %+v", cancel.Messages)
 	}
-	// The acceptance is lost in transit; only the cancel arrives.
-	if _, err := f.importInto(f.earth, onlyType(all, "cancel_request")); err != nil {
+	if _, err := f.importInto(f.earth, cancel); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.status(t, tr.ID); got != "refund_decided/accepted" {
@@ -158,7 +158,7 @@ func TestCancelRequestRefundsAndLateAcceptanceIsIgnored(t *testing.T) {
 		t.Fatalf("buyer balance after refund %d", got)
 	}
 	// Now the delayed acceptance finally arrives.
-	res, err := f.importInto(f.earth, onlyType(all, "acceptance"))
+	res, err := f.importInto(f.earth, late)
 	if err != nil || res.ImportedCount != 0 {
 		t.Fatalf("late acceptance applied: %+v %v", res, err)
 	}
@@ -172,12 +172,12 @@ func TestCancelRequestRefundsAndLateAcceptanceIsIgnored(t *testing.T) {
 func TestCancelAfterSellerCreditedIsMoot(t *testing.T) {
 	f := newFixture(t)
 	tr := f.acceptedTrade(t, 100)
+	acceptance := f.export(t, f.mars, f.earth)
 	f.requestCancel(t, tr.ID)
-	all := f.export(t, f.mars, f.earth)
-	// acceptance is ordered before cancel in the outbox
-	if _, err := f.importInto(f.earth, all); err != nil {
+	if _, err := f.importInto(f.earth, acceptance); err != nil {
 		t.Fatal(err)
 	}
+	f.deliver(t, f.mars, f.earth) // the cancel request
 	if got := f.balance(t, f.earth, f.seller); got != 100 {
 		t.Fatalf("seller balance %d", got)
 	}

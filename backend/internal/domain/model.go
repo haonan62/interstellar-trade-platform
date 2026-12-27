@@ -55,7 +55,14 @@ type Colony struct {
 	PeerNames          map[string]string   `json:"peer_names,omitempty"`
 	Accounts           map[string]*Account `json:"accounts"`
 	ProcessedEnvelopes map[string]bool     `json:"processed_envelopes"`
-	Outbox             []*Envelope         `json:"outbox"`
+	// Outbox holds messages until the peer confirms them. Arrivals are, per peer,
+	// the latest messages that arrived, which every export confirms; ReceiptsDue
+	// counts those that arrived since the last export.
+	// ExportedUpTo is where an export too large for one bundle continues.
+	Outbox       []*Envelope         `json:"outbox"`
+	Arrivals     map[string][]string `json:"arrivals,omitempty"`
+	ReceiptsDue  map[string]int      `json:"receipts_due,omitempty"`
+	ExportedUpTo map[string]string   `json:"exported_up_to,omitempty"`
 	// Held are verified messages that cannot be applied yet, see HeldMessage.
 	Held          []*HeldMessage `json:"held,omitempty"`
 	Ledger        []*LedgerEntry `json:"ledger"`
@@ -187,6 +194,41 @@ type Bundle struct {
 	ToColonyID   string      `json:"to_colony_id"`
 	ExportedAt   string      `json:"exported_at"`
 	Messages     []*Envelope `json:"messages"`
+	Receipt      *Receipt    `json:"receipt,omitempty"`
+}
+
+// Receipt confirms messages from ToColonyID that arrived at FromColonyID.
+type Receipt struct {
+	FromColonyID    string   `json:"from_colony_id"`
+	ToColonyID      string   `json:"to_colony_id"`
+	EnvelopeIDs     []string `json:"envelope_ids"`
+	IssuedAt        string   `json:"issued_at"`
+	ColonySignature string   `json:"colony_signature"`
+}
+
+// ReceiptSignable names its type so that no other signed message can pass as a
+// receipt.
+type ReceiptSignable struct {
+	Type         string   `json:"type"`
+	FromColonyID string   `json:"from_colony_id"`
+	ToColonyID   string   `json:"to_colony_id"`
+	EnvelopeIDs  []string `json:"envelope_ids"`
+	IssuedAt     string   `json:"issued_at"`
+}
+
+func (r *Receipt) Signable() ReceiptSignable {
+	return ReceiptSignable{Type: "receipt", FromColonyID: r.FromColonyID, ToColonyID: r.ToColonyID, EnvelopeIDs: r.EnvelopeIDs, IssuedAt: r.IssuedAt}
+}
+
+// DeliveryStatus is what is still open on one route.
+type DeliveryStatus struct {
+	PeerColonyID string `json:"peer_colony_id"`
+	PeerName     string `json:"peer_name"`
+	// Unconfirmed messages are exported again until the peer confirms them.
+	Unconfirmed     int    `json:"unconfirmed"`
+	OldestCreatedAt string `json:"oldest_created_at,omitempty"`
+	// ReceiptsDue counts arrivals the next export will confirm.
+	ReceiptsDue int `json:"receipts_due"`
 }
 
 // BundleSummary describes an exported bundle without its messages.

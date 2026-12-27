@@ -49,7 +49,23 @@ func (f *fixture) requireDualControl(t *testing.T, colony string) {
 	}
 }
 
-// ---- lost bundles ----
+// ---- stored bundles ----
+
+// storeExport exports the way the previous version did: the bundle is stored,
+// its messages leave the outbox, and there is no receipt.
+func (f *fixture) storeExport(t *testing.T, from, to string) domain.Bundle {
+	t.Helper()
+	b := f.export(t, from, to)
+	b.Receipt = nil
+	if _, err := storage.StoreUpdate(f.svc.Store(), func(s *domain.AppState) (struct{}, error) {
+		s.Bundles[b.ID] = &b
+		s.Colonies[from].Outbox = []*domain.Envelope{}
+		return struct{}{}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return deepCopy(t, b)
+}
 
 func TestLostSettlementBundleCanBeDownloadedAgain(t *testing.T) {
 	f := newFixture(t)
@@ -57,14 +73,14 @@ func TestLostSettlementBundleCanBeDownloadedAgain(t *testing.T) {
 	if _, err := f.importInto(f.earth, f.export(t, f.mars, f.earth)); err != nil {
 		t.Fatal(err)
 	}
-	lost := f.export(t, f.earth, f.mars) // the settlement; never delivered
-	f.export(t, f.earth, f.mars)         // empty export: must not be listed
+	lost := f.storeExport(t, f.earth, f.mars) // the settlement; never delivered
+	f.export(t, f.earth, f.mars)              // not stored
 
 	list, err := f.svc.ListExportedBundles(f.admin, f.earth)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(list) != 2 { // offer, settlement
+	if len(list) != 2 { // the confirmed offer, the settlement
 		t.Fatalf("listed %d bundles, want 2: %+v", len(list), list)
 	}
 	var found bool
@@ -94,7 +110,7 @@ func TestLostSettlementBundleCanBeDownloadedAgain(t *testing.T) {
 func TestExportedBundlesAreOnlyForTheSourceColonysRelays(t *testing.T) {
 	f := newFixture(t)
 	f.offer(t, 100)
-	b := f.export(t, f.earth, f.mars)
+	b := f.storeExport(t, f.earth, f.mars)
 	marsAdmin, _ := f.secondAdmin(t, f.mars, "marsadmin")
 	for who, token := range map[string]string{"other colony": marsAdmin, "trader": f.login(t, "seller")} {
 		_, err := f.svc.ListExportedBundles(token, f.earth)
@@ -109,7 +125,7 @@ func TestExportedBundlesAreOnlyForTheSourceColonysRelays(t *testing.T) {
 func TestImportCannotReplaceOrPlantAnExportedBundle(t *testing.T) {
 	f := newFixture(t)
 	f.offer(t, 100)
-	real := f.export(t, f.earth, f.mars)
+	real := f.storeExport(t, f.earth, f.mars)
 	for _, id := range []string{real.ID, "bdl_planted"} {
 		if _, err := f.importInto(f.mars, domain.Bundle{ID: id, FromColonyID: f.earth, ToColonyID: f.mars}); err != nil {
 			t.Fatal(err)
@@ -197,14 +213,14 @@ func TestBundleEndpoints(t *testing.T) {
 	if got := exp.Header().Get("X-Outbox-Remaining"); got != "0" {
 		t.Fatalf("X-Outbox-Remaining %q", got)
 	}
-	id := f.mustOnlyBundle(t)
+	id := f.storeExport(t, f.earth, f.mars).ID
+	if got := f.mustOnlyBundle(t); got != id {
+		t.Fatalf("listed %s, want %s", got, id)
+	}
 	if w := call("GET", "/api/v1/relay/bundles?colony_id="+f.earth, ""); !strings.Contains(w.Body.String(), id) {
 		t.Fatalf("list: %s", w.Body)
 	}
 	again := call("GET", "/api/v1/relay/bundles/"+id, "")
-	if again.Body.String() != exp.Body.String() {
-		t.Fatal("re-download differs from the original export")
-	}
 	call("POST", "/api/v1/relay/import", `{"colony_id":"`+f.mars+`","bundle":`+again.Body.String()+`}`)
 }
 

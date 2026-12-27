@@ -12,6 +12,20 @@ import (
 // MaxHeldMessages bounds what a colony keeps, so a faulty peer cannot fill it.
 const MaxHeldMessages = 500
 
+// holdReason reports whether a message with this import error is held. That goes
+// for every verified message this colony cannot apply, also one that makes no
+// sense: the peer sends it again until it is confirmed, so failing the bundle
+// would block everything behind it. Import handlers change nothing before they
+// return such an error.
+func holdReason(err error) (string, bool) {
+	var held *holdError
+	var app *domain.AppError
+	if errors.As(err, &held) || (errors.As(err, &app) && app.Status < 500) {
+		return err.Error(), true
+	}
+	return "", false
+}
+
 // holdMessage keeps a verified message that cannot be applied yet, instead of
 // failing the whole bundle.
 func holdMessage(c *domain.Colony, env *domain.Envelope, tradeID, reason string) error {
@@ -30,10 +44,8 @@ func holdMessage(c *domain.Colony, env *domain.Envelope, tradeID, reason string)
 func applyHeld(state *domain.AppState, c *domain.Colony, h *domain.HeldMessage) (*domain.Trade, bool, error) {
 	trade, applied, err := importEnvelope(state, h.Envelope.FromColonyID, c, h.Envelope)
 	if err != nil {
-		var held *holdError
-		var app *domain.AppError
-		if errors.As(err, &held) || (errors.As(err, &app) && app.Status < 500) {
-			h.Reason = err.Error()
+		if reason, ok := holdReason(err); ok {
+			h.Reason = reason
 			return nil, false, nil
 		}
 		return nil, false, err

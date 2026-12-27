@@ -232,7 +232,7 @@ func propertyWalk(t *testing.T, setup func(*testing.T) *fixture) {
 						id, colony := pick(), f.earth
 						// Accepted trades are rare; without this the walk hardly
 						// ever reaches a refund decided by the seller colony.
-						if escrowed := accepted(); len(escrowed) > 0 && rng.Intn(4) != 0 {
+						if escrowed := accepted(); len(escrowed) > 0 && rng.Intn(3) == 0 {
 							id = escrowed[rng.Intn(len(escrowed))]
 						}
 						if rng.Intn(4) != 0 {
@@ -270,6 +270,22 @@ func propertyWalk(t *testing.T, setup func(*testing.T) *fixture) {
 				}
 				check(step, what)
 			}
+			f.checkPairs(t)
+			// Whatever was lost: once trust and bundles flow again, exporting
+			// alone must confirm every message and resolve every payment.
+			for _, r := range routes {
+				srv, card := f.at(r[0]), cards[r[1]]
+				if _, err := srv.svc.TrustPeer(srv.admin, r[0], service.TrustPeerRequest{Card: &card}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for range 4 {
+				for _, r := range routes {
+					f.deliver(t, r[0], r[1])
+					check(-1, "recovery")
+				}
+			}
+			f.wantNothingOpen(t)
 			f.checkPairs(t)
 			for _, srv := range []*fixture{f, mars} {
 				if r := srv.integrity(t); !r.OK {
