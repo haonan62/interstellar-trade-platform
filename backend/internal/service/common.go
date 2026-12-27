@@ -141,15 +141,22 @@ func peerKey(c *domain.Colony, peerID string) (key string, trusted bool) {
 // verifyPeerUser checks the signature of a peer's user. The peer colony vouches
 // for the user's key by signing the message that carries it, so this proves
 // nothing beyond the colony's own signature; it does catch mistakes and keeps
-// evidence. Messages from before keys were included therefore pass on the
+// evidence. A signed text is checked as it is; older messages have a signature
+// over JSON that is rebuilt from the payload (signable). Messages from before keys were included therefore pass on the
 // colony's signature, which the caller has checked: a buyer may already have
 // been debited for one.
-func verifyPeerUser(state *domain.AppState, userID, peerID, keyInMessage string, signable any, signature string) error {
+func verifyPeerUser(state *domain.AppState, userID, peerID string, signed *domain.SignedText, keyInMessage string, signable any, signature string) error {
 	if userID == "" {
 		return domain.BadRequest("message does not name the user")
 	}
 	if u := state.Users[userID]; u != nil && u.ColonyID != peerID {
 		return domain.BadRequest("user does not belong to the source colony")
+	}
+	if signed != nil {
+		if err := signed.Verify(); err != nil {
+			return domain.BadRequest("invalid user signature")
+		}
+		return nil
 	}
 	if keyInMessage == "" {
 		return nil

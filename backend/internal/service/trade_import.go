@@ -57,9 +57,9 @@ func importEnvelope(state *domain.AppState, sourceID string, target *domain.Colo
 // ---- on the buyer colony ----
 
 func importOffer(state *domain.AppState, sourceID string, target *domain.Colony, env *domain.Envelope) (*domain.Trade, bool, error) {
-	var p domain.OfferPayload
-	if err := json.Unmarshal(env.Payload, &p); err != nil {
-		return nil, false, domain.BadRequest("invalid offer payload")
+	p, err := readOffer(env)
+	if err != nil {
+		return nil, false, err
 	}
 	if p.TradeID == "" || p.SellerColonyID != sourceID || p.BuyerColonyID != target.ID {
 		return nil, false, domain.BadRequest("offer colonies do not match envelope route")
@@ -68,7 +68,7 @@ func importOffer(state *domain.AppState, sourceID string, target *domain.Colony,
 		return nil, false, domain.BadRequest("offer has invalid asset or price")
 	}
 	signable := domain.OfferUserSignable{TradeID: p.TradeID, Asset: p.Asset, Price: p.Price, SellerUserID: p.SellerUserID, SellerColonyID: p.SellerColonyID, BuyerUserID: p.BuyerUserID, BuyerColonyID: p.BuyerColonyID, CreatedAt: p.CreatedAt, ExpiresAt: p.ExpiresAt, SettleBy: p.SettleBy, BuyerUsername: p.BuyerUsername}
-	if err := verifyPeerUser(state, p.SellerUserID, sourceID, p.SellerPublicKey, signable, p.SellerSignature); err != nil {
+	if err := verifyPeerUser(state, p.SellerUserID, sourceID, p.Signed, p.SellerPublicKey, signable, p.SellerSignature); err != nil {
 		return nil, false, err
 	}
 	if t := state.Trade(target.ID, p.TradeID); t != nil {
@@ -78,7 +78,7 @@ func importOffer(state *domain.AppState, sourceID string, target *domain.Colony,
 		}
 		return t, false, nil
 	}
-	trade := &domain.Trade{ID: p.TradeID, ColonyID: target.ID, Asset: p.Asset, Price: p.Price, SellerUserID: p.SellerUserID, SellerName: p.SellerName, SellerColonyID: sourceID, SellerColonyName: peerName(target, sourceID), BuyerUserID: p.BuyerUserID, BuyerUsername: p.BuyerUsername, BuyerColonyID: target.ID, BuyerColonyName: target.Name, CreatedAt: p.CreatedAt, ExpiresAt: p.ExpiresAt, SettleBy: p.SettleBy, SellerSignature: p.SellerSignature, OfferEnvelopeID: env.ID, Status: domain.StatusReceived}
+	trade := &domain.Trade{ID: p.TradeID, ColonyID: target.ID, Asset: p.Asset, Price: p.Price, SellerUserID: p.SellerUserID, SellerName: p.SellerName, SellerColonyID: sourceID, SellerColonyName: peerName(target, sourceID), BuyerUserID: p.BuyerUserID, BuyerUsername: p.BuyerUsername, BuyerColonyID: target.ID, BuyerColonyName: target.Name, CreatedAt: p.CreatedAt, ExpiresAt: p.ExpiresAt, SettleBy: p.SettleBy, SellerSignature: p.SellerSignature, SignedOffer: p.Signed, OfferEnvelopeID: env.ID, Status: domain.StatusReceived}
 	buyer := state.Users[p.BuyerUserID]
 	if p.BuyerUserID == "" {
 		buyer = findUserByUsername(state, NormalizeUsername(p.BuyerUsername))
@@ -268,15 +268,15 @@ func matchBuyer(trade *domain.Trade, target *domain.Colony, sourceID, buyerUserI
 }
 
 func importAcceptance(state *domain.AppState, sourceID string, target *domain.Colony, env *domain.Envelope) (*domain.Trade, bool, error) {
-	var p domain.AcceptancePayload
-	if err := json.Unmarshal(env.Payload, &p); err != nil {
-		return nil, false, domain.BadRequest("invalid acceptance payload")
+	p, err := readAcceptance(env)
+	if err != nil {
+		return nil, false, err
 	}
 	if p.BuyerColonyID != sourceID {
 		return nil, false, domain.BadRequest("acceptance buyer colony does not match envelope source")
 	}
 	signable := domain.AcceptanceUserSignable{TradeID: p.TradeID, BuyerUserID: p.BuyerUserID, BuyerColonyID: p.BuyerColonyID, DebitAmount: p.DebitAmount, AcceptedAt: p.AcceptedAt}
-	if err := verifyPeerUser(state, p.BuyerUserID, sourceID, p.BuyerPublicKey, signable, p.BuyerSignature); err != nil {
+	if err := verifyPeerUser(state, p.BuyerUserID, sourceID, p.Signed, p.BuyerPublicKey, signable, p.BuyerSignature); err != nil {
 		return nil, false, err
 	}
 	trade := state.Trade(target.ID, p.TradeID)
@@ -285,6 +285,9 @@ func importAcceptance(state *domain.AppState, sourceID string, target *domain.Co
 	}
 	if err := matchBuyer(trade, target, sourceID, p.BuyerUserID); err != nil {
 		return nil, false, err
+	}
+	if p.Signed != nil && (p.SellerColonyID != target.ID || p.OfferSHA256 != trade.SignedOffer.SHA256()) {
+		return nil, false, domain.BadRequest("the buyer accepted other terms than the seller offered")
 	}
 	if trade.Price != p.DebitAmount {
 		return nil, false, domain.BadRequest("acceptance payload does not match trade")
@@ -343,7 +346,7 @@ func importAcceptance(state *domain.AppState, sourceID string, target *domain.Co
 	}
 	trade.AcceptedAt = p.AcceptedAt
 	trade.AcceptanceEnvelopeID = env.ID
-	trade.BuyerSignature = p.BuyerSignature
+	trade.BuyerSignature, trade.SignedAcceptance = p.BuyerSignature, p.Signed
 	trade.SettledAt = settledAt
 	trade.SettlementEnvelopeID = settlement.ID
 	target.Outbox = append(target.Outbox, settlement)
@@ -357,15 +360,15 @@ func importAcceptance(state *domain.AppState, sourceID string, target *domain.Co
 // unless the seller colony already credited the payment it decides a refund. The
 // acceptance itself may still be on its way or lost.
 func importCancel(state *domain.AppState, sourceID string, target *domain.Colony, env *domain.Envelope) (*domain.Trade, bool, error) {
-	var p domain.CancelPayload
-	if err := json.Unmarshal(env.Payload, &p); err != nil {
-		return nil, false, domain.BadRequest("invalid cancel payload")
+	p, err := readCancel(env)
+	if err != nil {
+		return nil, false, err
 	}
 	if p.BuyerColonyID != sourceID {
 		return nil, false, domain.BadRequest("cancel buyer colony does not match envelope source")
 	}
 	signable := domain.CancelUserSignable{TradeID: p.TradeID, BuyerUserID: p.BuyerUserID, BuyerColonyID: p.BuyerColonyID, RequestedAt: p.RequestedAt}
-	if err := verifyPeerUser(state, p.BuyerUserID, sourceID, p.BuyerPublicKey, signable, p.BuyerSignature); err != nil {
+	if err := verifyPeerUser(state, p.BuyerUserID, sourceID, p.Signed, p.BuyerPublicKey, signable, p.BuyerSignature); err != nil {
 		return nil, false, err
 	}
 	trade := state.Trade(target.ID, p.TradeID)
@@ -374,6 +377,9 @@ func importCancel(state *domain.AppState, sourceID string, target *domain.Colony
 	}
 	if err := matchBuyer(trade, target, sourceID, p.BuyerUserID); err != nil {
 		return nil, false, err
+	}
+	if p.Signed != nil && p.SellerColonyID != target.ID {
+		return nil, false, domain.BadRequest("the cancel request is for another colony")
 	}
 	if trade.Status == domain.StatusCredited || trade.Status == domain.StatusRefundDecided {
 		return trade, false, nil

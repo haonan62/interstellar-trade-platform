@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -133,15 +134,22 @@ func (c *Colony) Sign(signable any) (string, error) {
 	return signAs(c.KeyOwner(), c.PrivateKey, signable)
 }
 
-// Sign signs for the user.
-func (u *User) Sign(signable any) (string, error) {
-	return signAs(u.KeyOwner(), u.PrivateKey, signable)
+func signAs(owner, stored string, signable any) (string, error) {
+	payload, err := json.Marshal(signable)
+	if err != nil {
+		return "", err
+	}
+	return signBytes(owner, stored, payload)
 }
 
-func signAs(owner, stored string, signable any) (string, error) {
+func signBytes(owner, stored string, message []byte) (string, error) {
 	key, err := openKey(owner, stored)
 	if err != nil {
 		return "", err
 	}
-	return signWithPrivateKey(key, signable)
+	raw, err := base64.StdEncoding.DecodeString(key)
+	if err != nil || len(raw) != ed25519.PrivateKeySize { // ed25519.Sign panics on these
+		return "", errors.New("invalid private key")
+	}
+	return base64.StdEncoding.EncodeToString(ed25519.Sign(raw, message)), nil
 }

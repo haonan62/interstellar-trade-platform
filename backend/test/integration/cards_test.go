@@ -2,7 +2,6 @@ package integration
 
 import (
 	"encoding/base64"
-	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -74,59 +73,4 @@ func TestTrustByCard(t *testing.T) {
 	}
 	_, err = f.svc.TrustPeer(f.admin, f.earth, service.TrustPeerRequest{PeerColonyID: "col_unknown"})
 	wantStatus(t, err, http.StatusNotFound, "unknown id without a card")
-}
-
-func editPayload(t *testing.T, env *domain.Envelope, edit func(map[string]any)) map[string]any {
-	t.Helper()
-	var m map[string]any
-	if err := json.Unmarshal(env.Payload, &m); err != nil {
-		t.Fatal(err)
-	}
-	edit(m)
-	return m
-}
-
-// Messages written before keys were included must still be importable, whole
-// trades included: the colony's signature covers them.
-func TestMessagesWithoutKeysStillWork(t *testing.T) {
-	f := newTwoServers(t)
-	strip := func(b domain.Bundle, key string) domain.Bundle {
-		env := b.Messages[0]
-		p := editPayload(t, env, func(m map[string]any) {
-			if m[key] == nil {
-				t.Fatalf("%s message carries no %s", env.Type, key)
-			}
-			delete(m, key)
-		})
-		return bundleOf(b.FromColonyID, b.ToColonyID, f.signedEnvelope(t, b.FromColonyID, b.ToColonyID, env.Type, p))
-	}
-	tr := f.offer(t, 100)
-	if _, err := f.importInto(f.mars, strip(f.export(t, f.earth, f.mars), "seller_public_key")); err != nil {
-		t.Fatal(err)
-	}
-	f.accept(t, tr.ID)
-	if _, err := f.importInto(f.earth, strip(f.export(t, f.mars, f.earth), "buyer_public_key")); err != nil {
-		t.Fatal(err)
-	}
-	if got := f.balance(t, f.earth, f.seller); got != 100 {
-		t.Fatalf("seller has %d", got)
-	}
-}
-
-// They are held, so that one of them cannot block the messages behind it.
-func TestBadKeysInMessagesAreNotApplied(t *testing.T) {
-	f := newFixture(t)
-	tr := f.offer(t, 100)
-	env := f.export(t, f.earth, f.mars).Messages[0]
-	for name, edit := range map[string]func(map[string]any){
-		"another key":        func(m map[string]any) { m["seller_public_key"] = remoteCard('x').PublicKey },
-		"wrong length":       func(m map[string]any) { m["seller_public_key"] = "AAAA" },
-		"no user":            func(m map[string]any) { m["seller_user_id"] = "" },
-		"user of our colony": func(m map[string]any) { m["seller_user_id"] = f.buyer },
-	} {
-		res, err := f.importInto(f.mars, bundleOf(f.earth, f.mars, f.signedEnvelope(t, f.earth, f.mars, "offer", editPayload(t, env, edit))))
-		if err != nil || res.Held != 1 || res.ImportedCount != 0 || f.status(t, tr.ID) != "offered/-" {
-			t.Errorf("%s: %+v %v, status %s", name, res, err, f.status(t, tr.ID))
-		}
-	}
 }

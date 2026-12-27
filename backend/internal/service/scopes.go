@@ -1,35 +1,36 @@
 package service
 
 import (
-	"encoding/json"
-
+	"interstellar-trade-platform/backend/internal/domain"
 	"interstellar-trade-platform/backend/internal/storage"
 )
 
-// bundleScope derives the rows an import touches from the bundle itself: the
+// messageScope derives the rows that importing messages touches from the messages: the
 // envelope IDs (idempotency lookups) and every trade and user the payloads name.
 // Only those of the importing colony are loaded.
-func bundleScope(req ImportBundleRequest) storage.Scope {
+func messageScope(messages ...*domain.Envelope) storage.Scope {
 	sc := storage.Scope{}
-	for _, env := range req.Bundle.Messages {
+	for _, env := range messages {
 		if env == nil {
 			continue
 		}
 		sc.EnvelopeIDs = append(sc.EnvelopeIDs, env.ID)
-		var p struct {
-			TradeID       string `json:"trade_id"`
-			SellerUserID  string `json:"seller_user_id"`
-			BuyerUserID   string `json:"buyer_user_id"`
-			BuyerUsername string `json:"buyer_username"`
+		if id := envelopeTradeID(env); id != "" {
+			sc.Trades = append(sc.Trades, id)
 		}
-		if json.Unmarshal(env.Payload, &p) == nil {
-			if p.TradeID != "" {
-				sc.Trades = append(sc.Trades, p.TradeID)
-			}
+		switch env.Type {
+		case "offer":
+			p, _ := readOffer(env)
 			sc.Users = append(sc.Users, p.SellerUserID, p.BuyerUserID)
 			if p.BuyerUsername != "" {
 				sc.Usernames = append(sc.Usernames, NormalizeUsername(p.BuyerUsername))
 			}
+		case "acceptance":
+			p, _ := readAcceptance(env)
+			sc.Users = append(sc.Users, p.BuyerUserID)
+		case "cancel_request":
+			p, _ := readCancel(env)
+			sc.Users = append(sc.Users, p.BuyerUserID)
 		}
 	}
 	return sc
