@@ -11,8 +11,8 @@ import (
 // Dual control: some admin actions are only proposed by one admin and take
 // effect when a DIFFERENT admin with authority over the colony approves.
 //
-// Always dual-control: force_refund (it bypasses the seller colony's
-// authority, so a second human must confirm out-of-band that the seller did
+// Always dual-control: force_refund (it creates money the seller colony may also
+// have credited, so a second human must confirm out-of-band that the seller did
 // not credit). Optional per colony: mint, and policy changes while enabled.
 
 // guardAdminAccess stops a colony admin from handing themself a second admin
@@ -114,37 +114,51 @@ func applyPolicy(colony *domain.Colony, req PolicyRequest, actorID, approvedBy s
 	return nil
 }
 
-// ProposeForceRefund proposes refunding an escrowed buyer without the seller
-// colony's confirmation. Risk (documented): if the seller colony really did
-// credit, the refund creates money. The approver must confirm out-of-band.
+// ProposeForceRefund proposes repaying a buyer whose payment is stuck in escrow
+// because the seller colony never answers. This colony cannot know whether the
+// seller was credited, so the repayment is new money: it counts as a mint against
+// the colony's cap and the escrow stays open. If a refund arrives after all, it
+// cancels that mint; if a settlement arrives, the mint remains.
 func (s *Service) ProposeForceRefund(token, tradeID string) (domain.PendingAction, error) {
 	return storage.StoreUpdateScoped(s.store, storage.Scope{Tokens: []string{token}, Trades: []string{tradeID}}, func(state *domain.AppState) (domain.PendingAction, error) {
 		actor, err := actorFromToken(state, token)
 		if err != nil {
 			return domain.PendingAction{}, err
 		}
-		trade := state.Trades[tradeID]
-		if trade == nil {
-			return domain.PendingAction{}, domain.NotFound("trade not found")
+		trade, err := findRecord(state, actor, tradeID, "", isBuyerRecord)
+		if err != nil {
+			return domain.PendingAction{}, err
 		}
-		if !canManageColony(actor, trade.BuyerColonyID) {
+		if !canManageColony(actor, trade.ColonyID) {
 			return domain.PendingAction{}, domain.Forbidden("only an admin of the buyer colony can propose a force refund")
 		}
-		if !domain.IsEscrowed(trade.Status) {
-			return domain.PendingAction{}, domain.Conflict("trade is not in escrow (" + trade.Status + ")")
+		if err := canForceRefund(trade); err != nil {
+			return domain.PendingAction{}, err
 		}
-		pa, err := newPendingAction(state, actor, "force_refund", trade.BuyerColonyID)
+		colony := state.Colonies[trade.ColonyID]
+		if colony == nil {
+			return domain.PendingAction{}, domain.NotFound("buyer colony not found")
+		}
+		pa, err := newPendingAction(state, actor, "force_refund", trade.ColonyID)
 		if err != nil {
 			return domain.PendingAction{}, err
 		}
 		pa.TradeID, pa.Amount = trade.ID, trade.Price
-		if colony := state.Colonies[trade.BuyerColonyID]; colony != nil {
-			if err := appendLedger(colony, "force_refund_proposed", actor.ID, map[string]any{"action_id": pa.ID, "trade_id": trade.ID}); err != nil {
-				return domain.PendingAction{}, domain.InternalErr(err.Error())
-			}
+		if err := appendLedger(colony, "force_refund_proposed", actor.ID, map[string]any{"action_id": pa.ID, "trade_id": trade.ID}); err != nil {
+			return domain.PendingAction{}, domain.InternalErr(err.Error())
 		}
 		return *pa, nil
 	})
+}
+
+func canForceRefund(trade *domain.Trade) error {
+	switch {
+	case trade == nil || !trade.InEscrow():
+		return domain.Conflict("trade is not in escrow")
+	case trade.ForceRefundedAt != "":
+		return domain.Conflict("the buyer was already repaid by a force refund")
+	}
+	return nil
 }
 
 func (s *Service) ListApprovals(token string) ([]domain.PendingAction, error) {
@@ -204,17 +218,18 @@ func (s *Service) DecideApproval(token, actionID string, approve bool) (domain.P
 		if approve {
 			switch pa.Type {
 			case "mint":
-				if _, err := applyMint(state, colony, pa.UserID, pa.Amount, pa.ProposedBy, actor.ID); err != nil {
+				if _, err := applyMint(state, colony, pa.UserID, pa.Amount, pa.ProposedBy, actor.ID, nil); err != nil {
 					return domain.PendingAction{}, err
 				}
 			case "force_refund":
-				trade := state.Trades[pa.TradeID]
-				if trade == nil || !domain.IsEscrowed(trade.Status) {
-					return domain.PendingAction{}, domain.Conflict("trade is no longer in escrow")
-				}
-				if err := applyRefund(state, trade, actor.ID, "trade_force_refunded", map[string]any{"proposed_by": pa.ProposedBy, "approved_by": actor.ID}); err != nil {
+				trade := state.Trade(colony.ID, pa.TradeID)
+				if err := canForceRefund(trade); err != nil {
 					return domain.PendingAction{}, err
 				}
+				if _, err := applyMint(state, colony, trade.BuyerUserID, trade.Price, pa.ProposedBy, actor.ID, map[string]any{"reason": "force_refund", "trade_id": trade.ID}); err != nil {
+					return domain.PendingAction{}, err
+				}
+				trade.ForceRefundedAt = domain.NowUTC()
 			case "policy":
 				if err := applyPolicy(colony, PolicyRequest{MintCap: pa.MintCap, RequireDualControl: pa.RequireDual}, pa.ProposedBy, actor.ID); err != nil {
 					return domain.PendingAction{}, err

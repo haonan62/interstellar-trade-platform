@@ -27,7 +27,7 @@ func TestIssue1_ImportBundleFailureLeavesNoPartialState(t *testing.T) {
 	if _, err := f.importInto(f.mars, b); err == nil {
 		t.Fatal("expected import of tampered bundle to fail")
 	}
-	if got := f.status(t, t1.ID); got != "offer_pending_export" {
+	if got := f.status(t, t1.ID); got != "offered/-" {
 		t.Errorf("trade status leaked partial mutation: %q", got)
 	}
 	if after := f.snapshot(t); after != before {
@@ -96,7 +96,7 @@ func TestIssue2_ReplayedAcceptanceDoesNotDoubleCredit(t *testing.T) {
 	if got := f.balance(t, f.earth, f.seller); got != 100 {
 		t.Errorf("seller credited %d for a 100 trade (replay)", got)
 	}
-	if got := f.status(t, tr.ID); got != "completed" {
+	if got := f.status(t, tr.ID); got != "credited/settled" {
 		t.Errorf("status regressed to %q", got)
 	}
 }
@@ -104,16 +104,11 @@ func TestIssue2_ReplayedAcceptanceDoesNotDoubleCredit(t *testing.T) {
 func TestIssue2_ReplayedOfferCannotRegressStatus(t *testing.T) {
 	f := newFixture(t)
 	tr, _ := f.completeTrade(t, 100)
-	var offerPayload domain.OfferPayload
-	_, _ = storage.StoreRead(f.svc.Store(), func(s *domain.AppState) (struct{}, error) {
-		// Rebuild the offer exactly as the seller colony originally signed it.
-		t := s.Trades[tr.ID]
-		offerPayload = domain.OfferPayload{TradeID: t.ID, Asset: t.Asset, Price: t.Price, SellerUserID: t.SellerUserID, SellerName: s.Users[t.SellerUserID].DisplayName, SellerColonyID: t.SellerColonyID, BuyerUserID: t.BuyerUserID, BuyerName: s.Users[t.BuyerUserID].DisplayName, BuyerColonyID: t.BuyerColonyID, CreatedAt: t.CreatedAt, SellerSignature: t.SellerSignature}
-		return struct{}{}, nil
-	})
+	// Rebuild the offer exactly as the seller colony originally signed it.
+	offerPayload := offerPayloadOf(t, f, tr.ID)
 	env := f.signedEnvelope(t, f.earth, f.mars, "offer", offerPayload)
 	_, _ = f.importInto(f.mars, bundleOf(f.earth, f.mars, env))
-	if got := f.status(t, tr.ID); got != "completed" {
+	if got := f.status(t, tr.ID); got != "credited/settled" {
 		t.Errorf("replayed offer regressed status to %q", got)
 	}
 }
@@ -123,7 +118,7 @@ func TestIssue2_SettlementCannotCompleteTradeFromAnyState(t *testing.T) {
 	tr := f.offer(t, 100) // status: offer_pending_export; buyer never accepted
 	env := f.signedEnvelope(t, f.earth, f.mars, "settlement", domain.SettlementPayload{TradeID: tr.ID, SellerUserID: f.seller, SellerColonyID: f.earth, CreditAmount: 100, AcceptedFromColony: f.mars, SettledAt: domain.NowUTC()})
 	_, _ = f.importInto(f.mars, bundleOf(f.earth, f.mars, env))
-	if got := f.status(t, tr.ID); got == "completed" {
+	if got := f.status(t, tr.ID); got != "offered/-" {
 		t.Error("trade completed without offer/acceptance having happened")
 	}
 }

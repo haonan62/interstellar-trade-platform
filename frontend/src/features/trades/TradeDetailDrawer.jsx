@@ -1,11 +1,9 @@
-import { Box, Divider, Drawer, IconButton, Stack, Step, StepLabel, Stepper, Typography } from '@mui/material'
+import { Alert, Box, Divider, Drawer, IconButton, Stack, Step, StepLabel, Stepper, Typography } from '@mui/material'
 import CloseOutlined from '@mui/icons-material/CloseOutlined'
 import { TradeStatusChip } from '../../components/Chips'
 import Mono from '../../components/Mono'
-import { TRADE_STATUS } from '../../lib/constants'
+import { TRADE_STATUS, TRADE_STEPS } from '../../lib/constants'
 import { formatAmount, formatDateTime } from '../../lib/format'
-
-const STEPS = ['Offer created', 'Offer delivered', 'Accepted', 'Settling', 'Completed']
 
 function Field({ label, children }) {
   return (
@@ -20,6 +18,7 @@ function Field({ label, children }) {
 
 export default function TradeDetailDrawer({ trade, onClose, actions }) {
   const step = trade ? TRADE_STATUS[trade.status]?.step : undefined
+  const steps = TRADE_STEPS[trade?.side] ?? []
   return (
     <Drawer anchor="right" open={!!trade} onClose={onClose} slotProps={{ paper: { sx: { width: { xs: '100%', sm: 440 } } } }}>
       {trade && (
@@ -40,8 +39,8 @@ export default function TradeDetailDrawer({ trade, onClose, actions }) {
           </Stack>
 
           {step !== undefined ? (
-            <Stepper activeStep={trade.status === 'completed' ? STEPS.length : step + 1} orientation="vertical" sx={{ my: 2 }}>
-              {STEPS.map((s) => (
+            <Stepper activeStep={step + 1} orientation="vertical" sx={{ my: 2 }}>
+              {steps.map((s) => (
                 <Step key={s}>
                   <StepLabel>{s}</StepLabel>
                 </Step>
@@ -49,11 +48,19 @@ export default function TradeDetailDrawer({ trade, onClose, actions }) {
             </Stepper>
           ) : (
             <Typography variant="body2" color="text.secondary" sx={{ my: 2 }}>
-              This trade left the normal settlement path ({TRADE_STATUS[trade.status]?.label ?? trade.status}).
+              This trade was not completed{trade.reason ? `: ${trade.reason}` : ''}.
             </Typography>
           )}
 
+          {trade.force_refunded_at && (
+            <Alert severity="warning" sx={{ my: 2 }}>
+              The buyer was repaid with newly minted money on {formatDateTime(trade.force_refunded_at)}
+              {trade.status === 'accepted' ? '. The payment stays in escrow until the seller colony answers.' : '.'}
+            </Alert>
+          )}
+
           <Divider sx={{ my: 2 }} />
+          <Field label="Record of">{trade.side === 'seller' ? trade.seller_colony_name : trade.buyer_colony_name}</Field>
           <Field label="Price">
             <strong>{formatAmount(trade.price)} credits</strong>
           </Field>
@@ -66,6 +73,7 @@ export default function TradeDetailDrawer({ trade, onClose, actions }) {
           <Divider sx={{ my: 2 }} />
           <Field label="Created">{formatDateTime(trade.created_at)}</Field>
           {trade.expires_at && <Field label="Expires">{formatDateTime(trade.expires_at)}</Field>}
+          {trade.settle_by && <Field label="Settle by">{formatDateTime(trade.settle_by)}</Field>}
           {trade.accepted_at && <Field label="Accepted">{formatDateTime(trade.accepted_at)}</Field>}
           {trade.settled_at && <Field label="Settled">{formatDateTime(trade.settled_at)}</Field>}
           {trade.completed_at && <Field label="Completed">{formatDateTime(trade.completed_at)}</Field>}

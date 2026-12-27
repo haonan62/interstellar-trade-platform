@@ -4,14 +4,16 @@ import FileDownloadOutlined from '@mui/icons-material/FileDownloadOutlined'
 import FileUploadOutlined from '@mui/icons-material/FileUploadOutlined'
 import ContentCopyOutlined from '@mui/icons-material/ContentCopyOutlined'
 import { api } from '../../api/endpoints'
-import { useAction, useColonies, useExportedBundles } from '../../api/queries'
+import { useAction, useColonies, useExportedBundles, useHeldMessages } from '../../api/queries'
 import { useSession } from '../../auth/SessionProvider'
 import { canManageColony, hasRole } from '../../auth/permissions'
 import PageHeader from '../../components/PageHeader'
+import ConfirmDialog from '../../components/ConfirmDialog'
 import { LoadingButton } from '../../components/LoadingButton'
 import { useNotify } from '../../components/Notifications'
 import { fontMono } from '../../app/theme'
-import { formatDateTime } from '../../lib/format'
+import { peerName } from '../../lib/card'
+import { formatDateTime, humanize } from '../../lib/format'
 
 const MAX_BUNDLE_BYTES = 8 << 20 // server limit for /relay/import
 
@@ -54,7 +56,7 @@ function RecentExports({ colonyId, colonies }) {
   const exports = useExportedBundles(colonyId)
   const notify = useNotify()
   const [busy, setBusy] = useState('')
-  const name = (cid) => colonies.find((c) => c.id === cid)?.name ?? cid
+  const name = (cid) => peerName(colonies.find((c) => c.id === colonyId), cid, colonies)
   const again = async (bundleId) => {
     setBusy(bundleId)
     try {
@@ -96,6 +98,10 @@ function ExportCard({ colonies, sources }) {
   const notify = useNotify()
   const [from, setFrom] = useState(sources.length === 1 ? sources[0].id : '')
   const [to, setTo] = useState('')
+  const source = colonies.find((c) => c.id === from)
+  // Colonies on this server, and trusted peers elsewhere.
+  const elsewhere = Object.keys(source?.trusted_colonies ?? {}).filter((p) => !colonies.some((c) => c.id === p))
+  const destinations = [...colonies.filter((c) => c.id !== from), ...elsewhere.map((p) => ({ id: p, name: peerName(source, p, colonies) }))]
   const [bundle, setBundle] = useState(null)
   const [remaining, setRemaining] = useState(0)
   const exp = useAction(() => api.exportBundle({ colony_id: from, to_colony_id: to }), {
@@ -123,7 +129,7 @@ function ExportCard({ colonies, sources }) {
           {exp.error && <Alert severity="error">{exp.error.message}</Alert>}
           <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
             <ColonySelect label="From colony" value={from} onChange={setFrom} options={sources} />
-            <ColonySelect label="To colony" value={to} onChange={setTo} options={colonies.filter((c) => c.id !== from)} />
+            <ColonySelect label="To colony" value={to} onChange={setTo} options={destinations} />
           </Stack>
           <LoadingButton variant="contained" loading={exp.isPending} disabled={!from || !to} onClick={() => exp.mutate()} startIcon={<FileUploadOutlined />}>
             Generate bundle
@@ -209,6 +215,7 @@ function ImportCard({ targets }) {
               Imported {result.imported_count} message(s)
               {result.skipped_duplicates ? `, skipped ${result.skipped_duplicates} duplicate(s)` : ''}
               {result.refused_offers ? `, refused ${result.refused_offers} offer(s) because trust was revoked` : ''}
+              {result.held ? `, held ${result.held} for an administrator (see below)` : ''}
               {result.generated_outbox ? `; ${result.generated_outbox} reply message(s) are now waiting for export` : ''}.
             </Alert>
           )}
@@ -237,6 +244,67 @@ function ImportCard({ targets }) {
   )
 }
 
+// Verified messages that do not fit this colony's records, usually because an
+// earlier bundle has not arrived.
+function HeldMessages({ colony, colonies, canResolve }) {
+  const notify = useNotify()
+  const held = useHeldMessages(colony.id)
+  const [discarding, setDiscarding] = useState(null)
+  const act = useAction(({ h, discard }) => (discard ? api.discardHeld : api.retryHeld)(colony.id, h.envelope.id), {
+    onSuccess: (r, { discard }) => {
+      setDiscarding(null)
+      if (discard) notify.success('Message discarded.')
+      else if (r.resolved) notify.success('Message resolved.')
+      else notify.info(`Still held: ${r.reason}.`)
+    },
+    onError: (err) => notify.error(err.message),
+  })
+  if (held.error) return <Alert severity="error">{held.error.message}</Alert>
+  if (!held.data?.length) return null
+  return (
+    <Card sx={{ mt: 2 }}>
+      <CardHeader
+        title={`Messages held by ${colony.name}`}
+        subheader="They are valid but do not fit this colony's records yet. Import missing bundles first; they are then applied automatically."
+      />
+      <Divider />
+      <List dense disablePadding>
+        {held.data.map((h) => (
+          <ListItem key={h.envelope.id} divider>
+            <ListItemText
+              primary={`${humanize(h.envelope.type)} from ${peerName(colony, h.envelope.from_colony_id, colonies)}`}
+              secondary={`${h.reason} · trade ${h.trade_id || 'unknown'} · ${formatDateTime(h.held_at)}`}
+            />
+            {canResolve && (
+              <Stack direction="row" spacing={1} sx={{ ml: 2, flexShrink: 0 }}>
+                <Button size="small" disabled={act.isPending} onClick={() => act.mutate({ h })}>
+                  Retry
+                </Button>
+                <Button size="small" color="error" disabled={act.isPending} onClick={() => setDiscarding(h)}>
+                  Discard
+                </Button>
+              </Stack>
+            )}
+          </ListItem>
+        ))}
+      </List>
+      {discarding && (
+        <ConfirmDialog
+          open
+          onClose={() => setDiscarding(null)}
+          title="Discard message"
+          message="The message will never be applied, even if it is delivered again. If it is a refund or settlement, the payment stays in escrow."
+          confirmLabel="Discard"
+          danger
+          onConfirm={() => act.mutate({ h: discarding, discard: true })}
+          pending={act.isPending}
+          error={act.error}
+        />
+      )}
+    </Card>
+  )
+}
+
 export default function RelayPage() {
   const { user } = useSession()
   const colonies = useColonies()
@@ -258,6 +326,9 @@ export default function RelayPage() {
           <ImportCard targets={mine} />
         </Grid>
       </Grid>
+      {mine.map((c) => (
+        <HeldMessages key={c.id} colony={c} colonies={all} canResolve={canManageColony(user, c.id)} />
+      ))}
     </>
   )
 }

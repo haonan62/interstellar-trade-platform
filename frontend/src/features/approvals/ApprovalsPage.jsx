@@ -131,7 +131,7 @@ export default function ApprovalsPage() {
           title={decision.approve ? 'Approve request' : 'Reject request'}
           message={`${describe(decision.action, dir)}.${
             decision.approve && decision.action.type === 'force_refund'
-              ? ' Confirm out-of-band that the seller colony did not credit the seller; otherwise this creates money.'
+              ? ' This mints new money for the buyer, against the colony’s cap. Ask the seller colony first whether it credited the seller.'
               : ''
           }`}
           confirmLabel={decision.approve ? 'Approve' : 'Reject'}

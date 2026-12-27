@@ -4,6 +4,7 @@ import { GridActionsCellItem } from '@mui/x-data-grid'
 import AddOutlined from '@mui/icons-material/AddOutlined'
 import PublicOutlined from '@mui/icons-material/PublicOutlined'
 import HandshakeOutlined from '@mui/icons-material/HandshakeOutlined'
+import BadgeOutlined from '@mui/icons-material/BadgeOutlined'
 import LinkOffOutlined from '@mui/icons-material/LinkOffOutlined'
 import TuneOutlined from '@mui/icons-material/TuneOutlined'
 import { useColonies } from '../../api/queries'
@@ -15,7 +16,8 @@ import Mono from '../../components/Mono'
 import { SoftChip } from '../../components/Chips'
 import { QueryError } from '../../components/QueryState'
 import { formatAmount, formatDateTime } from '../../lib/format'
-import { CreateColonyDialog, PolicyDialog, RevokeTrustDialog, TrustPeerDialog } from './ColonyDialogs'
+import { peerName } from '../../lib/card'
+import { ColonyCardDialog, CreateColonyDialog, PolicyDialog, RevokeTrustDialog, TrustPeerDialog } from './ColonyDialogs'
 
 function MintUsage({ colony }) {
   const cap = colony.mint_cap || 0
@@ -38,9 +40,9 @@ export default function ColoniesPage() {
   const colonies = useColonies()
   const [creating, setCreating] = useState(false)
   const [trusting, setTrusting] = useState(null)
+  const [showingCard, setShowingCard] = useState(null)
   const [revoking, setRevoking] = useState(null)
   const [editingPolicy, setEditingPolicy] = useState(null)
-  const byId = Object.fromEntries((colonies.data ?? []).map((c) => [c.id, c]))
 
   const columns = [
     {
@@ -61,12 +63,12 @@ export default function ColoniesPage() {
       flex: 1.3,
       minWidth: 200,
       sortable: false,
-      renderCell: ({ value }) => {
+      renderCell: ({ row, value }) => {
         const peers = Object.keys(value ?? {})
         return peers.length ? (
           <Stack direction="row" spacing={0.5} sx={{ flexWrap: 'wrap', rowGap: 0.5, py: 1 }}>
             {peers.map((p) => (
-              <SoftChip key={p} label={byId[p]?.name ?? p.slice(0, 10)} tone="primary" />
+              <SoftChip key={p} label={peerName(row, p, colonies.data)} tone="primary" />
             ))}
           </Stack>
         ) : (
@@ -90,6 +92,7 @@ export default function ColoniesPage() {
       width: 60,
       getActions: ({ row }) =>
         [
+          <GridActionsCellItem key="c" icon={<BadgeOutlined />} label="Show colony card" onClick={() => setShowingCard(row)} showInMenu />,
           canManageColony(user, row.id) && (
             <GridActionsCellItem key="t" icon={<HandshakeOutlined />} label="Trust a peer colony" onClick={() => setTrusting(row)} showInMenu />
           ),
@@ -107,7 +110,7 @@ export default function ColoniesPage() {
     <>
       <PageHeader
         title="Colonies"
-        description="Each colony keeps its own keys, ledger and accounts. Trade requires mutual trust."
+        description="Each colony keeps its own keys, ledger and accounts. Two colonies can trade once each trusts the other."
         actions={
           isSuperAdmin(user) && (
             <Button variant="contained" startIcon={<AddOutlined />} onClick={() => setCreating(true)}>
@@ -133,6 +136,7 @@ export default function ColoniesPage() {
       </Card>
       {creating && <CreateColonyDialog open onClose={() => setCreating(false)} />}
       {trusting && <TrustPeerDialog colony={trusting} onClose={() => setTrusting(null)} />}
+      {showingCard && <ColonyCardDialog colony={showingCard} onClose={() => setShowingCard(null)} />}
       {revoking && <RevokeTrustDialog colony={revoking} onClose={() => setRevoking(null)} />}
       {editingPolicy && <PolicyDialog colony={editingPolicy} onClose={() => setEditingPolicy(null)} />}
     </>

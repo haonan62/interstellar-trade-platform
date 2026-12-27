@@ -50,6 +50,9 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/colonies", a.handleCreateColony)
 	mux.HandleFunc("POST /api/v1/colonies/{id}/trust", a.handleTrustPeer)
 	mux.HandleFunc("POST /api/v1/colonies/{id}/trust/revoke", a.handleRevokeTrust)
+	mux.HandleFunc("GET /api/v1/colonies/{id}/held", a.handleListHeld)
+	mux.HandleFunc("POST /api/v1/colonies/{id}/held/{envelope}/retry", a.handleRetryHeld)
+	mux.HandleFunc("POST /api/v1/colonies/{id}/held/{envelope}/discard", a.handleDiscardHeld)
 	mux.HandleFunc("GET /api/v1/integrity", a.handleIntegrity)
 	mux.HandleFunc("GET /api/v1/users", a.handleListUsers)
 	mux.HandleFunc("POST /api/v1/users", a.handleCreateUser)
@@ -326,7 +329,7 @@ func (a *API) handleMint(w http.ResponseWriter, r *http.Request) {
 func (a *API) token(r *http.Request) string { return domain.BearerToken(r.Header.Get("Authorization")) }
 
 func (a *API) handleCancelTrade(w http.ResponseWriter, r *http.Request) {
-	v, err := a.service.CancelTrade(a.token(r), r.PathValue("id"))
+	v, err := a.service.CancelTrade(a.token(r), r.PathValue("id"), r.URL.Query().Get("colony_id"))
 	if err != nil {
 		a.writeError(w, err)
 		return
@@ -340,6 +343,24 @@ func (a *API) handleForceRefund(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusAccepted, v)
+}
+func (a *API) handleListHeld(w http.ResponseWriter, r *http.Request) {
+	v, err := a.service.ListHeld(a.token(r), r.PathValue("id"))
+	if err != nil {
+		a.writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, v)
+}
+func (a *API) handleRetryHeld(w http.ResponseWriter, r *http.Request)   { a.resolveHeld(w, r, false) }
+func (a *API) handleDiscardHeld(w http.ResponseWriter, r *http.Request) { a.resolveHeld(w, r, true) }
+func (a *API) resolveHeld(w http.ResponseWriter, r *http.Request, discard bool) {
+	v, err := a.service.ResolveHeld(a.token(r), r.PathValue("id"), r.PathValue("envelope"), discard)
+	if err != nil {
+		a.writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, v)
 }
 func (a *API) handleSetPolicy(w http.ResponseWriter, r *http.Request) {
 	var req service.PolicyRequest
@@ -385,7 +406,7 @@ func (a *API) handleListTrades(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, v)
 }
 func (a *API) handleGetTrade(w http.ResponseWriter, r *http.Request) {
-	v, err := a.service.GetTrade(domain.BearerToken(r.Header.Get("Authorization")), r.PathValue("id"))
+	v, err := a.service.GetTrade(a.token(r), r.PathValue("id"), r.URL.Query().Get("colony_id"))
 	if err != nil {
 		a.writeError(w, err)
 		return

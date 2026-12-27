@@ -7,8 +7,9 @@ type AppState struct {
 	Colonies map[string]*Colony  `json:"colonies"`
 	Users    map[string]*User    `json:"users"`
 	Sessions map[string]*Session `json:"sessions"`
-	Trades   map[string]*Trade   `json:"trades"`
-	Bundles  map[string]*Bundle  `json:"bundles"`
+	// Trades holds each colony's own record of a trade, by TradeKey.
+	Trades  map[string]*Trade  `json:"trades"`
+	Bundles map[string]*Bundle `json:"bundles"`
 	// PendingActions holds dual-control proposals awaiting a second admin.
 	PendingActions map[string]*PendingAction `json:"pending_actions,omitempty"`
 	// Counts is filled only by the PostgreSQL store for scoped reads (a scoped
@@ -36,7 +37,8 @@ type Meta struct {
 
 // CurrentBooksVersion 1: an obligation is recorded by the buyer colony when it
 // imports the settlement, not by the seller colony when it credits.
-const CurrentBooksVersion = 1
+// 2: each colony has its own trade record instead of sharing one.
+const CurrentBooksVersion = 2
 
 type Colony struct {
 	ID              string            `json:"id"`
@@ -48,12 +50,16 @@ type Colony struct {
 	// RevokedColonies holds the keys of formerly trusted peers. No new trade can
 	// start with them, but their messages about existing trades are still
 	// imported so that money in flight is refunded instead of stranded.
-	RevokedColonies    map[string]string   `json:"revoked_colonies,omitempty"`
+	RevokedColonies map[string]string `json:"revoked_colonies,omitempty"`
+	// PeerNames labels trusted peers, which may live on another server.
+	PeerNames          map[string]string   `json:"peer_names,omitempty"`
 	Accounts           map[string]*Account `json:"accounts"`
 	ProcessedEnvelopes map[string]bool     `json:"processed_envelopes"`
 	Outbox             []*Envelope         `json:"outbox"`
-	Ledger             []*LedgerEntry      `json:"ledger"`
-	NextLedgerSeq      int64               `json:"next_ledger_seq"`
+	// Held are verified messages that cannot be applied yet, see HeldMessage.
+	Held          []*HeldMessage `json:"held,omitempty"`
+	Ledger        []*LedgerEntry `json:"ledger"`
+	NextLedgerSeq int64          `json:"next_ledger_seq"`
 	// LastLedgerHash lets appendLedger chain entries without holding the whole
 	// ledger in memory (the PostgreSQL store never loads it).
 	LastLedgerHash string `json:"last_ledger_hash,omitempty"`
@@ -107,14 +113,22 @@ type Session struct {
 	LastSeenAt string `json:"last_seen_at"`
 }
 
+// Trade is ONE colony's record of a trade; the other side has its own. Names of
+// the other side come from its messages, because its users are not known here.
 type Trade struct {
 	ID                   string `json:"id"`
+	ColonyID             string `json:"colony_id"` // whose record this is
 	Asset                string `json:"asset"`
 	Price                int64  `json:"price"`
 	SellerUserID         string `json:"seller_user_id"`
-	BuyerUserID          string `json:"buyer_user_id"`
+	BuyerUserID          string `json:"buyer_user_id"` // empty until known if the offer went to a username
 	SellerColonyID       string `json:"seller_colony_id"`
 	BuyerColonyID        string `json:"buyer_colony_id"`
+	SellerName           string `json:"seller_name,omitempty"`
+	BuyerName            string `json:"buyer_name,omitempty"`
+	BuyerUsername        string `json:"buyer_username,omitempty"`
+	SellerColonyName     string `json:"seller_colony_name,omitempty"`
+	BuyerColonyName      string `json:"buyer_colony_name,omitempty"`
 	Status               string `json:"status"`
 	OfferEnvelopeID      string `json:"offer_envelope_id,omitempty"`
 	AcceptanceEnvelopeID string `json:"acceptance_envelope_id,omitempty"`
@@ -126,9 +140,24 @@ type Trade struct {
 	SettledAt            string `json:"settled_at,omitempty"`
 	CompletedAt          string `json:"completed_at,omitempty"`
 	ExpiresAt            string `json:"expires_at,omitempty"`
+	SettleBy             string `json:"settle_by,omitempty"`
 	RefundedAt           string `json:"refunded_at,omitempty"`
 	CancelEnvelopeID     string `json:"cancel_envelope_id,omitempty"`
 	RefundEnvelopeID     string `json:"refund_envelope_id,omitempty"`
+	Reason               string `json:"reason,omitempty"` // why it was refunded or rejected
+	// ForceRefundedAt: the buyer got new money while the payment stays in
+	// escrow. A refund that arrives later cancels that mint.
+	ForceRefundedAt string `json:"force_refunded_at,omitempty"`
+}
+
+// HeldMessage is a verified message that does not fit this colony's records,
+// usually because an earlier message is missing. It is retried when a message
+// about the same trade arrives, or by an administrator.
+type HeldMessage struct {
+	Envelope *Envelope `json:"envelope"`
+	TradeID  string    `json:"trade_id"`
+	Reason   string    `json:"reason"`
+	HeldAt   string    `json:"held_at"`
 }
 
 type LedgerEntry struct {
@@ -179,7 +208,9 @@ type OfferUserSignable struct {
 	BuyerColonyID  string `json:"buyer_colony_id"`
 	CreatedAt      string `json:"created_at"`
 	// omitempty keeps signatures of pre-expiry offers byte-identical.
-	ExpiresAt string `json:"expires_at,omitempty"`
+	ExpiresAt     string `json:"expires_at,omitempty"`
+	SettleBy      string `json:"settle_by,omitempty"`
+	BuyerUsername string `json:"buyer_username,omitempty"`
 }
 
 type OfferPayload struct {
@@ -195,6 +226,32 @@ type OfferPayload struct {
 	CreatedAt       string `json:"created_at"`
 	ExpiresAt       string `json:"expires_at,omitempty"`
 	SellerSignature string `json:"seller_signature"`
+	// SellerPublicKey lets the buyer colony check the signature; the seller
+	// colony vouches for it by signing the envelope. Empty in older messages.
+	SellerPublicKey string `json:"seller_public_key,omitempty"`
+	// SettleBy is until when an acceptance signed in time is still credited.
+	SettleBy string `json:"settle_by,omitempty"`
+	// BuyerUsername addresses a buyer the seller colony does not know; then
+	// BuyerUserID is empty and the buyer colony looks the name up.
+	BuyerUsername string `json:"buyer_username,omitempty"`
+}
+
+// OfferWithdrawnPayload tells the buyer colony that the seller withdrew.
+type OfferWithdrawnPayload struct {
+	TradeID        string `json:"trade_id"`
+	SellerColonyID string `json:"seller_colony_id"`
+	BuyerColonyID  string `json:"buyer_colony_id"`
+	WithdrawnAt    string `json:"withdrawn_at"`
+}
+
+// OfferRejectedPayload answers an offer whose buyer is not an active user of
+// the buyer colony.
+type OfferRejectedPayload struct {
+	TradeID        string `json:"trade_id"`
+	SellerColonyID string `json:"seller_colony_id"`
+	BuyerColonyID  string `json:"buyer_colony_id"`
+	Reason         string `json:"reason"`
+	RejectedAt     string `json:"rejected_at"`
 }
 
 type AcceptanceUserSignable struct {
@@ -212,6 +269,8 @@ type AcceptancePayload struct {
 	DebitAmount    int64  `json:"debit_amount"`
 	AcceptedAt     string `json:"accepted_at"`
 	BuyerSignature string `json:"buyer_signature"`
+	BuyerPublicKey string `json:"buyer_public_key,omitempty"` // see OfferPayload.SellerPublicKey
+	BuyerName      string `json:"buyer_name,omitempty"`
 }
 
 type SettlementPayload struct {
@@ -238,6 +297,7 @@ type CancelPayload struct {
 	BuyerColonyID  string `json:"buyer_colony_id"`
 	RequestedAt    string `json:"requested_at"`
 	BuyerSignature string `json:"buyer_signature"`
+	BuyerPublicKey string `json:"buyer_public_key,omitempty"` // see OfferPayload.SellerPublicKey
 }
 
 // RefundPayload is the seller colony's authoritative decision that it did NOT
@@ -315,7 +375,9 @@ type ColonyView struct {
 	Name               string            `json:"name"`
 	PublicKey          string            `json:"public_key"`
 	CreatedAt          string            `json:"created_at"`
+	Fingerprint        string            `json:"fingerprint"`
 	TrustedColonies    map[string]string `json:"trusted_colonies"`
+	PeerNames          map[string]string `json:"peer_names"`
 	NetObligations     map[string]int64  `json:"net_obligations"`
 	NetClaims          map[string]int64  `json:"net_claims"`
 	MintCap            int64             `json:"mint_cap"`
@@ -334,6 +396,8 @@ type AccountView struct {
 
 type TradeView struct {
 	ID                   string `json:"id"`
+	ColonyID             string `json:"colony_id"` // whose record this is
+	Side                 string `json:"side"`      // seller | buyer
 	Asset                string `json:"asset"`
 	Price                int64  `json:"price"`
 	SellerUserID         string `json:"seller_user_id"`
@@ -353,7 +417,10 @@ type TradeView struct {
 	AcceptanceEnvelopeID string `json:"acceptance_envelope_id,omitempty"`
 	SettlementEnvelopeID string `json:"settlement_envelope_id,omitempty"`
 	ExpiresAt            string `json:"expires_at,omitempty"`
+	SettleBy             string `json:"settle_by,omitempty"`
 	RefundedAt           string `json:"refunded_at,omitempty"`
+	ForceRefundedAt      string `json:"force_refunded_at,omitempty"`
+	Reason               string `json:"reason,omitempty"`
 }
 
 type AuthResponse struct {

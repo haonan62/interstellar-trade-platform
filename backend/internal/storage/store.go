@@ -34,7 +34,7 @@ type Scope struct {
 	UserSessions []string // every session of these users
 	Users        []string
 	Usernames    []string // users by normalized username
-	Trades       []string // trades; their users and both colonies are added
+	Trades       []string // every record of these trades; their users and owning colonies are added
 	Actions      []string // pending actions; their colony/trade/user/proposer are added
 	Colonies     []string // locked (FOR UPDATE) when writing
 	EnvelopeIDs  []string // processed-envelope lookups for the loaded colonies
@@ -102,11 +102,9 @@ func NewStore(path string) (*Store, error) {
 	if err := json.Unmarshal(b, &state); err != nil {
 		return nil, err
 	}
-	ensureStateMaps(&state)
-	normalizeRawPayloads(&state)
-	backfillMintedTotals(&state)
-	backfillLedgerHeads(&state)
-	upgradeBooks(&state)
+	if err := prepareState(&state); err != nil {
+		return nil, err
+	}
 	st.state = &state
 	return st, nil
 }
@@ -121,12 +119,19 @@ func LoadStateFile(path string) (*domain.AppState, error) {
 	if err := json.Unmarshal(b, &state); err != nil {
 		return nil, err
 	}
-	ensureStateMaps(&state)
-	normalizeRawPayloads(&state)
-	backfillMintedTotals(&state)
-	backfillLedgerHeads(&state)
-	upgradeBooks(&state)
+	if err := prepareState(&state); err != nil {
+		return nil, err
+	}
 	return &state, nil
+}
+
+// prepareState brings a state just read from a file up to date.
+func prepareState(s *domain.AppState) error {
+	ensureStateMaps(s)
+	normalizeRawPayloads(s)
+	backfillMintedTotals(s)
+	backfillLedgerHeads(s)
+	return upgradeState(s)
 }
 
 func ensureStateMaps(s *domain.AppState) {
@@ -160,6 +165,9 @@ func ensureColonyMaps(c *domain.Colony) {
 	if c.RevokedColonies == nil {
 		c.RevokedColonies = map[string]string{}
 	}
+	if c.PeerNames == nil {
+		c.PeerNames = map[string]string{}
+	}
 	if c.Accounts == nil {
 		c.Accounts = map[string]*domain.Account{}
 	}
@@ -188,32 +196,9 @@ func backfillMintedTotals(s *domain.AppState) {
 			continue
 		}
 		for _, e := range c.Ledger {
-			if e.Type != "funds_minted" {
-				continue
-			}
-			var p struct {
-				Amount int64 `json:"amount"`
-			}
-			if json.Unmarshal(e.Payload, &p) == nil && p.Amount > 0 {
-				c.MintedTotal += p.Amount
-			}
+			c.MintedTotal += domain.MintedBy(e)
 		}
 	}
-}
-
-// upgradeBooks removes obligations that the seller colony recorded for
-// settlements the buyer colony has not imported yet; the import records them
-// now. Same as migration 003 for PostgreSQL.
-func upgradeBooks(s *domain.AppState) {
-	if s.Meta.BooksVersion >= domain.CurrentBooksVersion {
-		return
-	}
-	for _, t := range s.Trades {
-		if c := s.Colonies[t.BuyerColonyID]; c != nil && t.Status == domain.StatusSettlementPendingExport {
-			c.NetObligations[t.SellerColonyID] -= t.Price
-		}
-	}
-	s.Meta.BooksVersion = domain.CurrentBooksVersion
 }
 
 // normalizeRawPayloads restores the exact bytes of raw signed payloads. The
@@ -234,6 +219,9 @@ func normalizeRawPayloads(s *domain.AppState) {
 		}
 		for _, env := range c.Outbox {
 			env.Payload = compact(env.Payload)
+		}
+		for _, h := range c.Held {
+			h.Envelope.Payload = compact(h.Envelope.Payload)
 		}
 	}
 	for _, b := range s.Bundles {

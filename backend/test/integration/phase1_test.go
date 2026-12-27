@@ -3,6 +3,8 @@ package integration
 import (
 	"math"
 	"math/rand"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,59 +14,40 @@ import (
 )
 
 func TestTransitionTable(t *testing.T) {
-	want := map[[2]string]bool{
-		{domain.StatusOfferPendingExport, domain.StatusOfferReceived}:                true,
-		{domain.StatusOfferPendingExport, domain.StatusExpired}:                      true,
-		{domain.StatusOfferPendingExport, domain.StatusCancelled}:                    true,
-		{domain.StatusOfferReceived, domain.StatusAcceptancePendingExport}:           true,
-		{domain.StatusOfferReceived, domain.StatusExpired}:                           true,
-		{domain.StatusOfferReceived, domain.StatusCancelled}:                         true,
-		{domain.StatusAcceptancePendingExport, domain.StatusSettlementPendingExport}: true,
-		{domain.StatusAcceptancePendingExport, domain.StatusRefundPendingExport}:     true,
-		{domain.StatusAcceptancePendingExport, domain.StatusRefunded}:                true,
-		{domain.StatusSettlementPendingExport, domain.StatusCompleted}:               true,
-		{domain.StatusRefundPendingExport, domain.StatusRefunded}:                    true,
-		{domain.StatusExpired, domain.StatusRefundPendingExport}:                     true,
-		{domain.StatusCancelled, domain.StatusRefundPendingExport}:                   true,
+	want := map[string]map[string]string{
+		domain.SideSeller: {
+			"offered":        "credited refund_decided withdrawn expired rejected",
+			"expired":        "credited refund_decided",
+			"withdrawn":      "refund_decided",
+			"rejected":       "refund_decided",
+			"credited":       "",
+			"refund_decided": "",
+		},
+		domain.SideBuyer: {
+			"received":  "accepted withdrawn expired",
+			"accepted":  "settled refunded",
+			"settled":   "",
+			"refunded":  "",
+			"withdrawn": "",
+			"expired":   "",
+			"rejected":  "",
+		},
 	}
-	all := []string{domain.StatusOfferPendingExport, domain.StatusOfferReceived, domain.StatusAcceptancePendingExport, domain.StatusSettlementPendingExport, domain.StatusCompleted, domain.StatusRefundPendingExport, domain.StatusRefunded, domain.StatusExpired, domain.StatusCancelled}
-	for _, a := range all {
-		for _, b := range all {
-			if got := domain.TransitionAllowed(a, b); got != want[[2]string{a, b}] {
-				t.Errorf("%s -> %s: allowed=%v want %v", a, b, got, want[[2]string{a, b}])
+	for side, states := range want {
+		if len(domain.TradeTransitions[side]) != len(states) {
+			t.Errorf("%s has %d states, want %d", side, len(domain.TradeTransitions[side]), len(states))
+		}
+		for from, next := range states {
+			for to := range states {
+				if got, ok := domain.TransitionAllowed(side, from, to), slices.Contains(strings.Fields(next), to); got != ok {
+					t.Errorf("%s %s -> %s: allowed=%v want %v", side, from, to, got, ok)
+				}
 			}
 		}
 	}
-	// Terminal states have no exits; every other state can reach a terminal.
-	for _, term := range []string{domain.StatusCompleted, domain.StatusRefunded} {
-		if len(domain.TradeTransitions[term]) != 0 {
-			t.Errorf("%s must be terminal", term)
-		}
-	}
-	for _, s := range all {
-		if s == domain.StatusCompleted || s == domain.StatusRefunded || s == domain.StatusExpired || s == domain.StatusCancelled {
-			continue
-		}
-		if !domain.Reachable(s, domain.StatusCompleted) && !domain.Reachable(s, domain.StatusRefunded) {
-			t.Errorf("%s cannot reach a money-terminal state", s)
-		}
-	}
-}
-
-func TestStepTradeIdempotentAndOrdered(t *testing.T) {
-	tr := &domain.Trade{Status: domain.StatusOfferPendingExport}
-	if _, err := domain.StepTrade(tr, domain.StatusSettlementPendingExport, domain.StatusCompleted); err == nil {
-		t.Error("skipping states must fail")
-	}
-	if tr.Status != domain.StatusOfferPendingExport {
-		t.Error("failed step mutated trade")
-	}
-	for _, late := range []string{domain.StatusCompleted, domain.StatusRefunded, domain.StatusCancelled, domain.StatusExpired} {
-		tr.Status = late
-		applied, err := domain.StepTrade(tr, domain.StatusOfferPendingExport, domain.StatusOfferReceived)
-		if err != nil || applied || tr.Status != late {
-			t.Errorf("%s: late duplicate must be a no-op: applied=%v err=%v status=%s", late, applied, err, tr.Status)
-		}
+	tr := &domain.Trade{ColonyID: "b", SellerColonyID: "s", BuyerColonyID: "b", Status: domain.StatusReceived}
+	if err := domain.AdvanceTrade(tr, domain.StatusSettled); err == nil || tr.Status != domain.StatusReceived {
+		t.Error("skipping a state must fail and change nothing")
 	}
 }
 
@@ -94,8 +77,8 @@ func TestMintLimits(t *testing.T) {
 }
 
 // Conservation: minted == sum(balances) + escrow, where escrow is the price of
-// trades whose buyer was debited but not yet credited to the seller or refunded
-// (acceptance_pending_export, refund_pending_export). Bundles are randomly
+// trades whose buyer was debited but not yet credited to the seller or refunded;
+// and each colony's own books balance. Bundles are randomly
 // dropped, duplicated and reordered; offers expire, are cancelled, refunded and
 // force-refunded; the clock jumps. Handler errors are expected and tolerated,
 // but the invariant must hold after EVERY step.
@@ -108,13 +91,13 @@ func TestPropertyLedgerConservation(t *testing.T) {
 	// have been reached at least once.
 	covered := map[string]int{}
 	t.Cleanup(func() {
-		t.Logf("coverage of final trade states: %v", covered)
+		t.Logf("trade states seen: %v", covered)
 		if testing.Short() || usingPG() {
 			return
 		}
-		for _, st := range []string{domain.StatusCompleted, domain.StatusRefunded, domain.StatusExpired, domain.StatusCancelled, domain.StatusAcceptancePendingExport, domain.StatusRefundPendingExport} {
+		for _, st := range []string{"offered/received", "offered/accepted", "expired/accepted", "withdrawn/accepted", "withdrawn/withdrawn", "expired/expired", "credited/accepted", "credited/settled", "refund_decided/accepted", "refund_decided/refunded", "force refund, then settled", "force refund, then refunded"} {
 			if covered[st] == 0 {
-				t.Errorf("property walk never ended a trade in %q; strengthen the walk", st)
+				t.Errorf("property walk never reached %q; strengthen the walk", st)
 			}
 		}
 	})
@@ -125,7 +108,6 @@ func TestPropertyLedgerConservation(t *testing.T) {
 			f := newFixture(t)
 			marsAdmin, _ := f.secondAdmin(t, f.mars, "marsadmin")
 			rng := rand.New(rand.NewSource(seed))
-			minted := int64(1000) // fixture mint
 			var trades []string
 			var inflight []domain.Bundle // exported, not yet (fully) delivered
 			routes := [][2]string{{f.earth, f.mars}, {f.mars, f.earth}}
@@ -144,8 +126,8 @@ func TestPropertyLedgerConservation(t *testing.T) {
 					}
 					escrow := map[string]int64{}
 					for _, tr := range s.Trades {
-						if domain.InBuyerEscrow(tr.Status) {
-							escrow[tr.BuyerColonyID] += tr.Price
+						if tr.InEscrow() {
+							escrow[tr.ColonyID] += tr.Price
 						}
 					}
 					for id, c := range s.Colonies {
@@ -158,25 +140,49 @@ func TestPropertyLedgerConservation(t *testing.T) {
 						}
 					}
 					for _, tr := range s.Trades {
-						if domain.IsEscrowed(tr.Status) {
+						if _, ok := domain.TradeTransitions[tr.Side()][tr.Status]; !ok {
+							t.Fatalf("seed %d step %d (%s): unknown status %q", seed, step, what, tr.Status)
+						}
+						if tr.Side() == domain.SideSeller {
+							if s.Trade(f.mars, tr.ID) == nil {
+								covered[tr.Status+"/-"]++
+							}
+							continue
+						}
+						seller := s.Trade(f.earth, tr.ID)
+						covered[seller.Status+"/"+tr.Status]++
+						if tr.ForceRefundedAt != "" {
+							covered["force refund, then "+tr.Status]++
+						}
+						if tr.InEscrow() && seller.Status != domain.StatusCredited {
 							total += tr.Price
 						}
-						covered[tr.Status]++
-						if _, ok := domain.TradeTransitions[tr.Status]; !ok {
-							t.Fatalf("seed %d step %d (%s): unknown status %q", seed, step, what, tr.Status)
+						// The two sides may differ for a while, never contradict.
+						if (tr.Status == domain.StatusSettled && seller.Status != domain.StatusCredited) ||
+							(tr.Status == domain.StatusRefunded && seller.Status != domain.StatusRefundDecided) {
+							t.Fatalf("seed %d step %d (%s): seller %s, buyer %s", seed, step, what, seller.Status, tr.Status)
 						}
 					}
 					return struct{}{}, nil
 				})
-				if total != minted {
-					t.Fatalf("seed %d step %d (%s): balances+escrow=%d, minted=%d", seed, step, what, total, minted)
-				}
-				if mintedTotal != minted {
-					t.Fatalf("seed %d step %d (%s): MintedTotal=%d, minted=%d", seed, step, what, mintedTotal, minted)
+				if total != mintedTotal {
+					t.Fatalf("seed %d step %d (%s): balances+escrow=%d, minted=%d", seed, step, what, total, mintedTotal)
 				}
 			}
 
 			pick := func() string { return trades[rng.Intn(len(trades))] }
+			accepted := func() []string {
+				ids, _ := storage.StoreRead(f.svc.Store(), func(s *domain.AppState) ([]string, error) {
+					var ids []string
+					for _, id := range trades {
+						if tr := s.Trade(f.mars, id); tr != nil && tr.InEscrow() {
+							ids = append(ids, id)
+						}
+					}
+					return ids, nil
+				})
+				return ids
+			}
 			for step := 0; step < 250; step++ {
 				var what string
 				switch rng.Intn(11) {
@@ -213,13 +219,20 @@ func TestPropertyLedgerConservation(t *testing.T) {
 				case 6:
 					what = "mint"
 					amt := int64(1 + rng.Intn(200))
-					if _, err := f.svc.Mint(f.admin, service.MintRequest{ColonyID: f.mars, UserID: f.buyer, Amount: amt}); err == nil {
-						minted += amt
-					}
+					_, _ = f.svc.Mint(f.admin, service.MintRequest{ColonyID: f.mars, UserID: f.buyer, Amount: amt})
 				case 7:
 					what = "cancel"
 					if len(trades) > 0 {
-						_, _ = f.svc.CancelTrade(f.admin, pick())
+						id, colony := pick(), f.earth
+						// Accepted trades are rare; without this the walk hardly
+						// ever reaches a refund decided by the seller colony.
+						if escrowed := accepted(); len(escrowed) > 0 && rng.Intn(4) != 0 {
+							id = escrowed[rng.Intn(len(escrowed))]
+						}
+						if rng.Intn(4) != 0 {
+							colony = f.mars
+						}
+						_, _ = f.svc.CancelTrade(f.admin, id, colony)
 					}
 				case 8:
 					what = "clock+sweep"
@@ -240,8 +253,8 @@ func TestPropertyLedgerConservation(t *testing.T) {
 					}
 				case 9:
 					what = "force-refund"
-					if len(trades) > 0 && rng.Intn(3) == 0 {
-						if pa, err := f.svc.ProposeForceRefund(marsAdmin, pick()); err == nil {
+					if escrowed := accepted(); len(escrowed) > 0 && rng.Intn(3) == 0 {
+						if pa, err := f.svc.ProposeForceRefund(marsAdmin, escrowed[rng.Intn(len(escrowed))]); err == nil {
 							if rng.Intn(2) == 0 {
 								_, _ = f.svc.DecideApproval(f.admin, pa.ID, true)
 							}

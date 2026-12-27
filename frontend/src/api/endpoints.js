@@ -22,7 +22,8 @@ export const api = {
   // colonies
   colonies: () => json('/api/v1/colonies'),
   createColony: (body) => post('/api/v1/colonies', body),
-  trustPeer: (colonyId, peerColonyId) => post(`/api/v1/colonies/${id(colonyId)}/trust`, { peer_colony_id: peerColonyId }),
+  // body: { peer_colony_id } for a colony on this server, or { card }
+  trustPeer: (colonyId, body) => post(`/api/v1/colonies/${id(colonyId)}/trust`, body),
   revokeTrust: (colonyId, peerColonyId) => post(`/api/v1/colonies/${id(colonyId)}/trust/revoke`, { peer_colony_id: peerColonyId }),
   // 200 = applied, 202 = proposed (dual control)
   setPolicy: (colonyId, body) => request(`/api/v1/colonies/${id(colonyId)}/policy`, { method: 'POST', body }),
@@ -44,7 +45,8 @@ export const api = {
   trades: () => json('/api/v1/trades'),
   createOffer: (body) => post('/api/v1/trades/offers', body),
   acceptTrade: (tradeId) => post(`/api/v1/trades/${id(tradeId)}/accept`),
-  cancelTrade: (tradeId) => post(`/api/v1/trades/${id(tradeId)}/cancel`),
+  // colonyId: whose record; the seller colony withdraws, the buyer colony asks for a refund
+  cancelTrade: (tradeId, colonyId) => post(`/api/v1/trades/${id(tradeId)}/cancel?${new URLSearchParams({ colony_id: colonyId })}`),
   forceRefund: (tradeId) => post(`/api/v1/trades/${id(tradeId)}/force-refund`),
 
   // approvals (dual control)
@@ -61,6 +63,9 @@ export const api = {
   exportedBundles: (colonyId) => json(`/api/v1/relay/bundles?${new URLSearchParams({ colony_id: colonyId })}`),
   exportedBundle: (bundleId) => json(`/api/v1/relay/bundles/${id(bundleId)}`),
   importBundle: (body) => post('/api/v1/relay/import', body),
+  heldMessages: (colonyId) => json(`/api/v1/colonies/${id(colonyId)}/held`),
+  retryHeld: (colonyId, envelopeId) => post(`/api/v1/colonies/${id(colonyId)}/held/${id(envelopeId)}/retry`),
+  discardHeld: (colonyId, envelopeId) => post(`/api/v1/colonies/${id(colonyId)}/held/${id(envelopeId)}/discard`),
 
   // ledger
   integrity: () => json('/api/v1/integrity'),

@@ -43,7 +43,7 @@ BOB_LOGIN=$(curl -sS -X POST "$BASE_URL/api/v1/auth/login" -H 'Content-Type: app
 ALICE_TOKEN=$(extract "$ALICE_LOGIN" token)
 BOB_TOKEN=$(extract "$BOB_LOGIN" token)
 
-TRADE=$(curl -sS -X POST "$BASE_URL/api/v1/trades/offers" -H "Authorization: Bearer $ALICE_TOKEN" -H 'Content-Type: application/json' -d "{\"seller_user_id\":\"$ALICE_ID\",\"buyer_user_id\":\"$BOB_ID\",\"asset\":\"design-v1\",\"price\":150}")
+TRADE=$(curl -sS -X POST "$BASE_URL/api/v1/trades/offers" -H "Authorization: Bearer $ALICE_TOKEN" -H 'Content-Type: application/json' -d "{\"seller_user_id\":\"$ALICE_ID\",\"buyer_address\":\"bob@Mars\",\"asset\":\"design-v1\",\"price\":150}")
 TRADE_ID=$(extract "$TRADE" id)
 
 EARTH_BUNDLE=$(curl -sS -X POST "$BASE_URL/api/v1/relay/export" -H "Authorization: Bearer $ALICE_TOKEN" -H 'Content-Type: application/json' -d "{\"colony_id\":\"$EARTH_ID\",\"to_colony_id\":\"$MARS_ID\"}")

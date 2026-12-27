@@ -24,7 +24,7 @@ type ColonyIntegrity struct {
 }
 
 // ColonyBooks must satisfy balances + escrow == minted + claims - obligations.
-// Escrow is what the colony itself still holds for its buyers (InBuyerEscrow).
+// Escrow is what the colony itself still holds for its buyers (Trade.InEscrow).
 type ColonyBooks struct {
 	Balances    int64  `json:"balances"`
 	Escrow      int64  `json:"escrow"`
@@ -49,17 +49,35 @@ func CheckBooks(c *Colony, balances, escrow int64) ColonyBooks {
 	return b
 }
 
-// MoneyIntegrity checks balances + escrow == minted across all colonies.
+// MoneyIntegrity checks balances + escrow == minted + external across all
+// colonies on this server. Escrow leaves out payments the seller colony has
+// already credited. External is what colonies on other servers owe, net.
 type MoneyIntegrity struct {
 	Balances int64  `json:"balances"`
 	Escrow   int64  `json:"escrow"`
 	Minted   int64  `json:"minted"`
+	External int64  `json:"external,omitempty"`
 	Problem  string `json:"problem,omitempty"`
 }
 
+// AddColony adds a colony's supply and its dealings with colonies elsewhere.
+func (m *MoneyIntegrity) AddColony(c *Colony, hosted func(id string) bool) {
+	m.Minted += c.MintedTotal
+	for peer, v := range c.NetClaims {
+		if !hosted(peer) {
+			m.External += v
+		}
+	}
+	for peer, v := range c.NetObligations {
+		if !hosted(peer) {
+			m.External -= v
+		}
+	}
+}
+
 func (m *MoneyIntegrity) Check() {
-	if m.Balances+m.Escrow != m.Minted {
-		m.Problem = fmt.Sprintf("conservation violated: balances %d + escrow %d != minted %d", m.Balances, m.Escrow, m.Minted)
+	if m.Balances+m.Escrow != m.Minted+m.External {
+		m.Problem = fmt.Sprintf("conservation violated: balances %d + escrow %d != minted %d + external %d", m.Balances, m.Escrow, m.Minted, m.External)
 	}
 }
 
@@ -113,17 +131,27 @@ func (v *LedgerVerifier) Add(e *LedgerEntry) bool {
 		v.problem = fmt.Sprintf("ledger seq %d has a wrong hash", e.Seq)
 	default:
 		v.seq, v.prev = e.Seq, e.Hash
-		if e.Type == "funds_minted" {
-			var p struct {
-				Amount int64 `json:"amount"`
-			}
-			if json.Unmarshal(e.Payload, &p) == nil {
-				v.minted += p.Amount
-			}
-		}
+		v.minted += MintedBy(e)
 		return true
 	}
 	return false
+}
+
+// MintedBy returns how much a ledger entry changed the colony's money supply.
+func MintedBy(e *LedgerEntry) int64 {
+	if e.Type != "funds_minted" && e.Type != "mint_cancelled" {
+		return 0
+	}
+	var p struct {
+		Amount int64 `json:"amount"`
+	}
+	if json.Unmarshal(e.Payload, &p) != nil {
+		return 0
+	}
+	if e.Type == "mint_cancelled" {
+		return -p.Amount
+	}
+	return p.Amount
 }
 
 // Finish compares the ledger with the colony's own counters.

@@ -185,6 +185,7 @@ Auth          POST /auth/login  /auth/logout       GET  /auth/me
 Integrity     GET  /integrity
 Overview      GET  /dashboard  /colonies  /accounts  /trades  /trades/{id}  /ledger?colony_id=&limit=&before_seq=
 Colonies      POST /colonies   /colonies/{id}/trust   /colonies/{id}/trust/revoke   /colonies/{id}/policy
+              GET  /colonies/{id}/held               POST /colonies/{id}/held/{envelope}/retry | /discard
 Users         GET  /users      POST /users
               POST /users/{id}/active  /users/{id}/roles  /users/{id}/reset-password  /users/{id}/mfa/reset
 Money         POST /accounts/mint
@@ -197,7 +198,8 @@ Relay         POST /relay/export   /relay/import
 ## Documentation
 
 - [deploy/RUNBOOK.md](deploy/RUNBOOK.md): deployment and operations
-- [docs/phase1-design.md](docs/phase1-design.md): trade state machine, expiry/refund, ledger conservation
+- [docs/phase1-design.md](docs/phase1-design.md): trade rules, expiry/refund, ledger conservation
+- [docs/colony-separation-design.md](docs/colony-separation-design.md): how colonies stay independent: trade records, messages, decisions
 - [docs/phase3-design.md](docs/phase3-design.md): PostgreSQL, HA, backups and restore drill
 - [docs/phase4-design.md](docs/phase4-design.md): security hardening
 - [docs/phase5-design.md](docs/phase5-design.md): deployment and observability

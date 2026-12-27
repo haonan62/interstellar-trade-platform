@@ -12,14 +12,14 @@ import GavelOutlined from '@mui/icons-material/GavelOutlined'
 import { api } from '../../api/endpoints'
 import { useAction, useTrades } from '../../api/queries'
 import { useSession } from '../../auth/SessionProvider'
-import { canTrade } from '../../auth/permissions'
+import { canTrade, isSuperAdmin } from '../../auth/permissions'
 import PageHeader from '../../components/PageHeader'
 import DataTable from '../../components/DataTable'
 import ConfirmDialog from '../../components/ConfirmDialog'
 import { TradeStatusChip } from '../../components/Chips'
 import { QueryError } from '../../components/QueryState'
 import { useNotify } from '../../components/Notifications'
-import { OPEN_TRADE_STATUSES } from '../../lib/constants'
+import { COMPLETED_TRADE_STATUSES, OPEN_TRADE_STATUSES, tradeKey } from '../../lib/constants'
 import { formatAmount, formatRelative } from '../../lib/format'
 import CreateOfferDialog from './CreateOfferDialog'
 import TradeDetailDrawer from './TradeDetailDrawer'
@@ -28,8 +28,8 @@ import { tradeActions } from './tradeActions'
 const FILTERS = {
   all: () => true,
   open: (t) => OPEN_TRADE_STATUSES.has(t.status),
-  completed: (t) => t.status === 'completed',
-  closed: (t) => ['refunded', 'expired', 'cancelled'].includes(t.status),
+  completed: (t) => COMPLETED_TRADE_STATUSES.has(t.status),
+  closed: (t) => !OPEN_TRADE_STATUSES.has(t.status) && !COMPLETED_TRADE_STATUSES.has(t.status),
 }
 
 // Confirmation copy for each action. `run` calls the API.
@@ -43,11 +43,12 @@ const ACTIONS = {
   },
   withdraw: {
     title: 'Withdraw offer',
-    message: (t) => `Withdraw the offer for ${t.asset}? No funds have moved yet.`,
+    message: (t) =>
+      `Withdraw the offer for ${t.asset}? If the buyer accepts before the withdrawal reaches their colony, they are refunded.`,
     label: 'Withdraw',
     danger: true,
-    run: (t) => api.cancelTrade(t.id),
-    done: 'Offer withdrawn.',
+    run: (t) => api.cancelTrade(t.id, t.colony_id),
+    done: 'Offer withdrawn. Export a relay bundle to tell the buyer colony.',
   },
   requestRefund: {
     title: 'Request cancellation',
@@ -55,13 +56,13 @@ const ACTIONS = {
       'Send a signed cancellation request to the seller colony. You are refunded only when the seller colony confirms.',
     label: 'Send request',
     danger: true,
-    run: (t) => api.cancelTrade(t.id),
+    run: (t) => api.cancelTrade(t.id, t.colony_id),
     done: 'Cancellation request queued for relay.',
   },
   forceRefund: {
     title: 'Propose force refund',
     message: () =>
-      'Refund the buyer without the seller colony’s confirmation. A second administrator must approve. If the seller colony already credited the seller, this creates money — confirm out-of-band first.',
+      'Repay the buyer without the seller colony’s confirmation. A second administrator must approve. This is new money: it counts as a mint against this colony’s cap, and the payment stays in escrow. If the seller colony sends a refund later, that mint is cancelled.',
     label: 'Propose refund',
     danger: true,
     run: (t) => api.forceRefund(t.id),
@@ -101,7 +102,7 @@ export default function TradesPage() {
           String(v ?? '').toLowerCase().includes(q),
         ),
     )
-  const selected = all.find((t) => t.id === selectedId) ?? null
+  const selected = all.find((t) => tradeKey(t) === selectedId) ?? null
 
   const ask = (kind, trade) => {
     run.reset()
@@ -139,6 +140,17 @@ export default function TradesPage() {
     { field: 'seller', headerName: 'Seller', flex: 1.2, minWidth: 170, valueGetter: (_, r) => `${r.seller_name} · ${r.seller_colony_name}` },
     { field: 'buyer', headerName: 'Buyer', flex: 1.2, minWidth: 170, valueGetter: (_, r) => `${r.buyer_name} · ${r.buyer_colony_name}` },
     { field: 'price', headerName: 'Price', type: 'number', width: 110, valueFormatter: (v) => formatAmount(v) },
+    // Someone who sees both colonies sees two records of the same trade.
+    ...(isSuperAdmin(user)
+      ? [
+          {
+            field: 'record',
+            headerName: 'Record of',
+            width: 130,
+            valueGetter: (_, r) => (r.side === 'seller' ? r.seller_colony_name : r.buyer_colony_name),
+          },
+        ]
+      : []),
     { field: 'status', headerName: 'Status', width: 190, renderCell: ({ value }) => <TradeStatusChip status={value} /> },
     {
       field: 'created_at',
@@ -168,7 +180,7 @@ export default function TradesPage() {
     <>
       <PageHeader
         title="Trades"
-        description="Offers move between colonies in relay bundles: offer → acceptance (escrow) → settlement."
+        description="What your colony knows about each trade. News from the other colony arrives in relay bundles."
         actions={
           canTrade(user) && (
             <Button variant="contained" startIcon={<AddOutlined />} onClick={() => setCreating(true)}>
@@ -200,10 +212,11 @@ export default function TradesPage() {
         <Divider />
         <DataTable
           rows={rows}
+          getRowId={tradeKey}
           columns={columns}
           loading={trades.isLoading}
           initialSort={[{ field: 'created_at', sort: 'desc' }]}
-          onRowClick={({ row }) => setSelectedId(row.id)}
+          onRowClick={({ row }) => setSelectedId(tradeKey(row))}
           sx={{ '& .MuiDataGrid-row': { cursor: 'pointer' } }}
           empty={{
             icon: SwapHorizOutlined,

@@ -114,10 +114,60 @@ func (f *fixture) balance(t *testing.T, colony, user string) int64 {
 	return v
 }
 
+// status returns what each colony's own record says: "seller/buyer", with "-"
+// for a colony that has no record.
 func (f *fixture) status(t *testing.T, tradeID string) string {
 	t.Helper()
-	v, _ := storage.StoreRead(f.svc.Store(), func(s *domain.AppState) (string, error) { return s.Trades[tradeID].Status, nil })
+	return f.record(t, f.earth, tradeID).Status + "/" + f.record(t, f.mars, tradeID).Status
+}
+
+func (f *fixture) record(t *testing.T, colony, tradeID string) domain.Trade {
+	t.Helper()
+	v, err := storage.StoreRead(f.svc.Store(), func(s *domain.AppState) (domain.Trade, error) {
+		if tr := s.Trade(colony, tradeID); tr != nil {
+			return *tr, nil
+		}
+		return domain.Trade{Status: "-"}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	return v
+}
+
+func (f *fixture) editRecord(t *testing.T, colony, tradeID string, edit func(*domain.Trade)) {
+	t.Helper()
+	if _, err := storage.StoreUpdate(f.svc.Store(), func(s *domain.AppState) (struct{}, error) {
+		edit(s.Trade(colony, tradeID))
+		return struct{}{}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// withdraw is the seller's cancel, requestCancel the buyer's.
+func (f *fixture) withdraw(t *testing.T, tradeID string) {
+	t.Helper()
+	if _, err := f.svc.CancelTrade(f.admin, tradeID, f.earth); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f *fixture) requestCancel(t *testing.T, tradeID string) {
+	t.Helper()
+	if _, err := f.svc.CancelTrade(f.admin, tradeID, f.mars); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// deliver exports everything waiting on a route and imports it.
+func (f *fixture) deliver(t *testing.T, from, to string) service.ImportBundleResult {
+	t.Helper()
+	res, err := f.importInto(to, f.export(t, from, to))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
 }
 
 // snapshot serialises the whole in-memory state.

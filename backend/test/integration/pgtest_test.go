@@ -302,7 +302,7 @@ func TestPG_MigrationFromStateFile(t *testing.T) {
 		}
 	}
 	// Same trades; ledger hash chain intact and extendable.
-	if tr, err := svc.GetTrade(src.admin, done.ID); err != nil || tr.Status != domain.StatusCompleted {
+	if tr, err := svc.GetTrade(src.admin, done.ID, src.mars); err != nil || tr.Status != domain.StatusSettled {
 		t.Fatalf("trade lost in migration: %+v %v", tr, err)
 	}
 	entries, err := svc.ListLedgerPage(src.admin, src.mars, 1000, 0)
@@ -317,7 +317,7 @@ func TestPG_MigrationFromStateFile(t *testing.T) {
 	if _, err := g.importInto(g.mars, g.export(t, g.earth, g.mars)); err != nil {
 		t.Fatalf("post-migration settlement: %v", err)
 	}
-	if got := g.status(t, pending.ID); got != domain.StatusCompleted {
+	if got := g.status(t, pending.ID); got != "credited/settled" {
 		t.Fatalf("escrowed trade did not complete after migration: %s", got)
 	}
 	if _, err := svc.Mint(g.admin, service.MintRequest{ColonyID: g.mars, UserID: g.buyer, Amount: 1}); err != nil {
