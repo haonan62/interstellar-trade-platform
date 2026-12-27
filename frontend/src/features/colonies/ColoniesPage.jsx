@@ -35,6 +35,13 @@ function MintUsage({ colony }) {
   )
 }
 
+// Users of one colony see only the card of another.
+const Private = () => (
+  <Typography variant="body2" color="text.secondary">
+    Private
+  </Typography>
+)
+
 export default function ColoniesPage() {
   const { user } = useSession()
   const colonies = useColonies()
@@ -64,6 +71,7 @@ export default function ColoniesPage() {
       minWidth: 200,
       sortable: false,
       renderCell: ({ row, value }) => {
+        if (row.card_only) return <Private />
         const peers = Object.keys(value ?? {})
         return peers.length ? (
           <Stack direction="row" spacing={0.5} sx={{ flexWrap: 'wrap', rowGap: 0.5, py: 1 }}>
@@ -78,12 +86,13 @@ export default function ColoniesPage() {
         )
       },
     },
-    { field: 'minted_total', headerName: 'Mint usage', width: 180, renderCell: ({ row }) => <MintUsage colony={row} /> },
+    { field: 'minted_total', headerName: 'Mint usage', width: 180, renderCell: ({ row }) => (row.card_only ? <Private /> : <MintUsage colony={row} />) },
     {
       field: 'require_dual_control',
       headerName: 'Dual control',
       width: 120,
-      renderCell: ({ value }) => <SoftChip label={value ? 'Required' : 'Off'} tone={value ? 'success' : 'default'} />,
+      renderCell: ({ row, value }) =>
+        row.card_only ? <Private /> : <SoftChip label={value ? 'Required' : 'Off'} tone={value ? 'success' : 'default'} />,
     },
     { field: 'created_at', headerName: 'Created', width: 170, valueFormatter: (v) => formatDateTime(v) },
     {

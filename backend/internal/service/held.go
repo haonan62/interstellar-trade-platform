@@ -59,17 +59,9 @@ func findHeld(c *domain.Colony, envelopeID string) *domain.HeldMessage {
 }
 
 func (s *Service) ListHeld(token, colonyID string) ([]domain.HeldMessage, error) {
-	return storage.StoreReadScoped(s.store, storage.Scope{Tokens: []string{token}, Colonies: []string{colonyID}}, func(state *domain.AppState) ([]domain.HeldMessage, error) {
-		actor, err := actorFromToken(state, token)
-		if err != nil {
-			return nil, err
-		}
+	return readColony(s, token, colonyID, storage.Scope{}, func(state *domain.AppState, actor *domain.User, colony *domain.Colony) ([]domain.HeldMessage, error) {
 		if !canRelay(actor, colonyID) {
 			return nil, domain.Forbidden("not allowed to see this colony's held messages")
-		}
-		colony := state.Colonies[colonyID]
-		if colony == nil {
-			return nil, domain.NotFound("colony not found")
 		}
 		out := make([]domain.HeldMessage, 0, len(colony.Held))
 		for _, h := range colony.Held {
@@ -98,17 +90,9 @@ func (s *Service) ResolveHeld(token, colonyID, envelopeID string, discard bool) 
 	if i < 0 {
 		return HeldResult{}, domain.NotFound("held message not found")
 	}
-	return storage.StoreUpdateScoped(s.store, storage.Scope{Tokens: []string{token}, Colonies: []string{colonyID}, Trades: []string{held[i].TradeID}}, func(state *domain.AppState) (HeldResult, error) {
-		actor, err := actorFromToken(state, token)
-		if err != nil {
-			return HeldResult{}, err
-		}
+	return updateColony(s, token, colonyID, storage.Scope{Trades: []string{held[i].TradeID}}, func(state *domain.AppState, actor *domain.User, colony *domain.Colony) (HeldResult, error) {
 		if !canManageColony(actor, colonyID) {
 			return HeldResult{}, domain.Forbidden("only an admin of this colony can resolve held messages")
-		}
-		colony := state.Colonies[colonyID]
-		if colony == nil {
-			return HeldResult{}, domain.NotFound("colony not found")
 		}
 		h := findHeld(colony, envelopeID)
 		if h == nil {

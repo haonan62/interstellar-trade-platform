@@ -9,7 +9,6 @@ import (
 
 	"interstellar-trade-platform/backend/internal/domain"
 	"interstellar-trade-platform/backend/internal/service"
-	"interstellar-trade-platform/backend/internal/storage"
 )
 
 func (f *fixture) card(t *testing.T, colony string) domain.ColonyCard {
@@ -77,50 +76,6 @@ func TestTrustByCard(t *testing.T) {
 	wantStatus(t, err, http.StatusNotFound, "unknown id without a card")
 }
 
-// The receiving server has never heard of the seller or their colony; all it
-// has is the bundle and the card. It always uses the file store.
-func TestOfferIsVerifiedWithoutTheSendersData(t *testing.T) {
-	f := newFixture(t)
-	tr := f.offer(t, 100)
-	b := f.export(t, f.earth, f.mars)
-	card := f.card(t, f.earth)
-
-	path := t.TempDir() + "/state.json"
-	st, err := storage.NewStore(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	all, err := storage.StoreRead(f.svc.Store(), func(s *domain.AppState) (*domain.AppState, error) { return domain.CloneJSON(s) })
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := storage.StoreUpdate(st, func(s *domain.AppState) (struct{}, error) {
-		s.Sessions, s.Colonies, s.Users = all.Sessions, all.Colonies, all.Users
-		delete(s.Colonies, f.earth)
-		delete(s.Users, f.seller)
-		delete(s.Colonies[f.mars].TrustedColonies, f.earth)
-		return struct{}{}, nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	mars := &fixture{svc: service.NewService(st), admin: f.admin, earth: f.earth, mars: f.mars, seller: f.seller, buyer: f.buyer, statePath: path}
-
-	_, err = mars.importInto(f.mars, b)
-	wantStatus(t, err, http.StatusForbidden, "before trusting the card")
-	if _, err := mars.svc.TrustPeer(f.admin, f.mars, service.TrustPeerRequest{Card: &card}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := mars.importInto(f.mars, b); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := mars.svc.AcceptTrade(f.admin, tr.ID); err != nil {
-		t.Fatal(err)
-	}
-	if got := mars.export(t, f.mars, f.earth); len(got.Messages) != 1 || got.Messages[0].Type != "acceptance" {
-		t.Fatalf("acceptance not exported: %+v", got)
-	}
-}
-
 func editPayload(t *testing.T, env *domain.Envelope, edit func(map[string]any)) map[string]any {
 	t.Helper()
 	var m map[string]any
@@ -132,9 +87,9 @@ func editPayload(t *testing.T, env *domain.Envelope, edit func(map[string]any)) 
 }
 
 // Messages written before keys were included must still be importable, whole
-// trades included, when the sender is hosted here.
+// trades included: the colony's signature covers them.
 func TestMessagesWithoutKeysStillWork(t *testing.T) {
-	f := newFixture(t)
+	f := newTwoServers(t)
 	strip := func(b domain.Bundle, key string) domain.Bundle {
 		env := b.Messages[0]
 		p := editPayload(t, env, func(m map[string]any) {
@@ -149,9 +104,7 @@ func TestMessagesWithoutKeysStillWork(t *testing.T) {
 	if _, err := f.importInto(f.mars, strip(f.export(t, f.earth, f.mars), "seller_public_key")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.svc.AcceptTrade(f.admin, tr.ID); err != nil {
-		t.Fatal(err)
-	}
+	f.accept(t, tr.ID)
 	if _, err := f.importInto(f.earth, strip(f.export(t, f.mars, f.earth), "buyer_public_key")); err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +122,6 @@ func TestBadKeysInMessagesAreRejected(t *testing.T) {
 		"wrong length":       func(m map[string]any) { m["seller_public_key"] = "AAAA" },
 		"no user":            func(m map[string]any) { m["seller_user_id"] = "" },
 		"user of our colony": func(m map[string]any) { m["seller_user_id"] = f.buyer },
-		"unknown, no key":    func(m map[string]any) { m["seller_user_id"] = "usr_x"; delete(m, "seller_public_key") },
 	} {
 		_, err := f.importInto(f.mars, bundleOf(f.earth, f.mars, f.signedEnvelope(t, f.earth, f.mars, "offer", editPayload(t, env, edit))))
 		wantStatus(t, err, http.StatusBadRequest, name)

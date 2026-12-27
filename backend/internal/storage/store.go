@@ -25,10 +25,14 @@ type Store struct {
 }
 
 // Scope tells the PostgreSQL store which rows a handler needs. The file store
-// ignores it. A zero Scope means "everything" (slow path: used by tests and
+// only honours Colony. A zero Scope means "everything" (slow path: used by tests and
 // tooling, never by request handlers).
 type Scope struct {
 	All bool
+
+	// Colony limits everything to this one colony, on both stores: see narrow.
+	// Every handler that acts for a colony uses it.
+	Colony string
 
 	Tokens       []string // sessions (and their users) by token
 	UserSessions []string // every session of these users
@@ -41,7 +45,7 @@ type Scope struct {
 
 	UserColonies  bool // also load the colonies of the loaded users
 	ColonyHeaders bool // read-only headers of every colony (no accounts/outbox)
-	AllUsers      bool // load users (up to UserLimit) regardless of ID
+	AllUsers      bool // load users visible to the token's user (up to UserLimit)
 	UserLimit     int
 	AllActions    bool // load pending actions (up to 500)
 
@@ -72,7 +76,7 @@ type LedgerQuery struct {
 }
 
 func (sc Scope) isAll() bool {
-	return sc.All || (len(sc.Tokens) == 0 && len(sc.UserSessions) == 0 && len(sc.Users) == 0 && len(sc.Usernames) == 0 &&
+	return sc.All || (sc.Colony == "" && len(sc.Tokens) == 0 && len(sc.UserSessions) == 0 && len(sc.Users) == 0 && len(sc.Usernames) == 0 &&
 		len(sc.Trades) == 0 && len(sc.Actions) == 0 && len(sc.Colonies) == 0 && len(sc.EnvelopeIDs) == 0 &&
 		!sc.ColonyHeaders && !sc.AllUsers && !sc.AllActions && sc.TradesForActor == 0 && sc.AccountsLimit == 0 &&
 		!sc.Counts && sc.Lock == "" && !sc.PruneSessions && sc.Ledger == nil && len(sc.Bundles) == 0 && sc.BundlesFrom == nil)
@@ -252,6 +256,10 @@ func StoreUpdate[T any](s *Store, fn func(*domain.AppState) (T, error)) (T, erro
 }
 
 func StoreReadScoped[T any](s *Store, sc Scope, fn func(*domain.AppState) (T, error)) (T, error) {
+	if err := sc.check(); err != nil {
+		var zero T
+		return zero, err
+	}
 	if s.pg != nil {
 		var out T
 		err := s.pg.run(sc, false, func(st *domain.AppState) error {
@@ -267,11 +275,14 @@ func StoreReadScoped[T any](s *Store, sc Scope, fn func(*domain.AppState) (T, er
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return fn(s.state)
+	return fn(sc.narrow(s.state))
 }
 
 func StoreUpdateScoped[T any](s *Store, sc Scope, fn func(*domain.AppState) (T, error)) (T, error) {
 	var zero T
+	if err := sc.check(); err != nil {
+		return zero, err
+	}
 	if s.pg != nil {
 		var out T
 		err := s.pg.run(sc, true, func(st *domain.AppState) error {
@@ -294,10 +305,15 @@ func StoreUpdateScoped[T any](s *Store, sc Scope, fn func(*domain.AppState) (T, 
 		return zero, domain.InternalErr(err.Error())
 	}
 	ensureStateMaps(work)
-	out, err := fn(work)
+	view := sc.narrow(work)
+	out, err := fn(view)
+	if err == nil {
+		err = sc.checkResult(view)
+	}
 	if err != nil {
 		return zero, err
 	}
+	sc.mergeInto(work, view)
 	work.Meta.UpdatedAt = domain.NowUTC()
 	if err := domain.SaveJSONAtomic(s.path, work); err != nil {
 		return zero, err

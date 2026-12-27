@@ -136,25 +136,26 @@ func peerKey(c *domain.Colony, peerID string) (key string, trusted bool) {
 	return c.RevokedColonies[peerID], false
 }
 
-// foreignUserKey returns the key to check a peer's user signature with. The peer
-// colony vouches for the key in its message; this server does not need to know
-// the user. Messages from before keys were included fall back to a user hosted here.
-func foreignUserKey(state *domain.AppState, userID, colonyID, keyInMessage string) (string, error) {
+// verifyPeerUser checks the signature of a peer's user. The peer colony vouches
+// for the user's key by signing the message that carries it, so this proves
+// nothing beyond the colony's own signature; it does catch mistakes and keeps
+// evidence. Messages from before keys were included therefore pass on the
+// colony's signature, which the caller has checked: a buyer may already have
+// been debited for one.
+func verifyPeerUser(state *domain.AppState, userID, peerID, keyInMessage string, signable any, signature string) error {
 	if userID == "" {
-		return "", domain.BadRequest("message does not name the user")
+		return domain.BadRequest("message does not name the user")
 	}
-	if u := state.Users[userID]; u != nil {
-		if u.ColonyID != colonyID {
-			return "", domain.BadRequest("user does not belong to the source colony")
-		}
-		if keyInMessage == "" {
-			return u.PublicKey, nil
-		}
+	if u := state.Users[userID]; u != nil && u.ColonyID != peerID {
+		return domain.BadRequest("user does not belong to the source colony")
 	}
 	if keyInMessage == "" {
-		return "", domain.BadRequest("message does not include the user's public key")
+		return nil
 	}
-	return keyInMessage, nil
+	if err := domain.VerifyWithPublicKey(keyInMessage, signable, signature); err != nil {
+		return domain.BadRequest("invalid user signature")
+	}
+	return nil
 }
 
 func userExistsByUsername(state *domain.AppState, username string) bool {
@@ -277,13 +278,10 @@ func appendLedger(colony *domain.Colony, typ, actorUserID string, payload any) e
 	return nil
 }
 
-// peerName is what c calls a peer; peers live on other servers in general.
-func peerName(state *domain.AppState, c *domain.Colony, peerID string) string {
+// peerName is what c calls a peer, from the card it trusted.
+func peerName(c *domain.Colony, peerID string) string {
 	if n := c.PeerNames[peerID]; n != "" {
 		return n
-	}
-	if p := state.Colonies[peerID]; p != nil {
-		return p.Name
 	}
 	return peerID
 }

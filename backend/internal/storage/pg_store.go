@@ -95,9 +95,9 @@ func (s *Store) DB() *sql.DB {
 	return s.pg.db
 }
 
-// DueTradeIDs lists trades with an open offer past its expiry using the index (PostgreSQL only).
-func (s *Store) DueTradeIDs(now time.Time, limit int) ([]string, error) {
-	return s.pg.dueTradeIDs(now, limit)
+// DueTrades lists, per colony, trades with an open offer past its expiry using the index (PostgreSQL only).
+func (s *Store) DueTrades(now time.Time, limit int) (map[string][]string, error) {
+	return s.pg.dueTrades(now, limit)
 }
 
 func (s *Store) DropSchema(ctx context.Context, schema string) error {
@@ -207,6 +207,9 @@ func (p *pgStore) once(sc Scope, write bool, fn func(*domain.AppState) error) (e
 	if err = fn(st); err != nil {
 		return err
 	}
+	if err = sc.checkResult(st); err != nil {
+		return err
+	}
 	if write {
 		if err = p.persist(ctx, tx, st, orig, sc); err != nil {
 			return err
@@ -246,23 +249,23 @@ func mapPGError(err error) error {
 	return err
 }
 
-// dueTradeIDs lists unaccepted offers whose expiry has passed (index-backed).
-func (p *pgStore) dueTradeIDs(now time.Time, limit int) ([]string, error) {
+// dueTrades lists unaccepted offers whose expiry has passed (index-backed).
+func (p *pgStore) dueTrades(now time.Time, limit int) (map[string][]string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), pgTxTimeout)
 	defer cancel()
-	rows, err := p.db.QueryContext(ctx, `SELECT id FROM trade_records WHERE status IN ($1, $2) AND expires_at < $3 ORDER BY expires_at LIMIT $4`,
+	rows, err := p.db.QueryContext(ctx, `SELECT colony_id, id FROM trade_records WHERE status IN ($1, $2) AND expires_at < $3 ORDER BY expires_at LIMIT $4`,
 		domain.StatusOffered, domain.StatusReceived, now.UTC(), limit)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	var ids []string
+	due := map[string][]string{}
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+		var colony, id string
+		if err := rows.Scan(&colony, &id); err != nil {
 			return nil, err
 		}
-		ids = append(ids, id)
+		due[colony] = append(due[colony], id)
 	}
-	return ids, rows.Err()
+	return due, rows.Err()
 }

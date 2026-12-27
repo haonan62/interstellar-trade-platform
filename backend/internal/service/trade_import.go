@@ -67,13 +67,9 @@ func importOffer(state *domain.AppState, sourceID string, target *domain.Colony,
 	if !domain.ValidAmount(p.Price) || strings.TrimSpace(p.Asset) == "" {
 		return nil, false, domain.BadRequest("offer has invalid asset or price")
 	}
-	sellerKey, err := foreignUserKey(state, p.SellerUserID, sourceID, p.SellerPublicKey)
-	if err != nil {
-		return nil, false, err
-	}
 	signable := domain.OfferUserSignable{TradeID: p.TradeID, Asset: p.Asset, Price: p.Price, SellerUserID: p.SellerUserID, SellerColonyID: p.SellerColonyID, BuyerUserID: p.BuyerUserID, BuyerColonyID: p.BuyerColonyID, CreatedAt: p.CreatedAt, ExpiresAt: p.ExpiresAt, SettleBy: p.SettleBy, BuyerUsername: p.BuyerUsername}
-	if err := domain.VerifyWithPublicKey(sellerKey, signable, p.SellerSignature); err != nil {
-		return nil, false, domain.BadRequest("invalid seller signature")
+	if err := verifyPeerUser(state, p.SellerUserID, sourceID, p.SellerPublicKey, signable, p.SellerSignature); err != nil {
+		return nil, false, err
 	}
 	if t := state.Trade(target.ID, p.TradeID); t != nil {
 		if t.ExpiresAt != p.ExpiresAt || t.SettleBy != p.SettleBy || t.Asset != p.Asset || t.Price != p.Price || t.SellerUserID != p.SellerUserID || t.SellerColonyID != p.SellerColonyID || t.BuyerColonyID != p.BuyerColonyID ||
@@ -82,7 +78,7 @@ func importOffer(state *domain.AppState, sourceID string, target *domain.Colony,
 		}
 		return t, false, nil
 	}
-	trade := &domain.Trade{ID: p.TradeID, ColonyID: target.ID, Asset: p.Asset, Price: p.Price, SellerUserID: p.SellerUserID, SellerName: p.SellerName, SellerColonyID: sourceID, SellerColonyName: peerName(state, target, sourceID), BuyerUserID: p.BuyerUserID, BuyerUsername: p.BuyerUsername, BuyerColonyID: target.ID, BuyerColonyName: target.Name, CreatedAt: p.CreatedAt, ExpiresAt: p.ExpiresAt, SettleBy: p.SettleBy, SellerSignature: p.SellerSignature, OfferEnvelopeID: env.ID, Status: domain.StatusReceived}
+	trade := &domain.Trade{ID: p.TradeID, ColonyID: target.ID, Asset: p.Asset, Price: p.Price, SellerUserID: p.SellerUserID, SellerName: p.SellerName, SellerColonyID: sourceID, SellerColonyName: peerName(target, sourceID), BuyerUserID: p.BuyerUserID, BuyerUsername: p.BuyerUsername, BuyerColonyID: target.ID, BuyerColonyName: target.Name, CreatedAt: p.CreatedAt, ExpiresAt: p.ExpiresAt, SettleBy: p.SettleBy, SellerSignature: p.SellerSignature, OfferEnvelopeID: env.ID, Status: domain.StatusReceived}
 	buyer := state.Users[p.BuyerUserID]
 	if p.BuyerUserID == "" {
 		buyer = findUserByUsername(state, NormalizeUsername(p.BuyerUsername))
@@ -279,13 +275,9 @@ func importAcceptance(state *domain.AppState, sourceID string, target *domain.Co
 	if p.BuyerColonyID != sourceID {
 		return nil, false, domain.BadRequest("acceptance buyer colony does not match envelope source")
 	}
-	buyerKey, err := foreignUserKey(state, p.BuyerUserID, sourceID, p.BuyerPublicKey)
-	if err != nil {
-		return nil, false, err
-	}
 	signable := domain.AcceptanceUserSignable{TradeID: p.TradeID, BuyerUserID: p.BuyerUserID, BuyerColonyID: p.BuyerColonyID, DebitAmount: p.DebitAmount, AcceptedAt: p.AcceptedAt}
-	if err := domain.VerifyWithPublicKey(buyerKey, signable, p.BuyerSignature); err != nil {
-		return nil, false, domain.BadRequest("invalid buyer signature")
+	if err := verifyPeerUser(state, p.BuyerUserID, sourceID, p.BuyerPublicKey, signable, p.BuyerSignature); err != nil {
+		return nil, false, err
 	}
 	trade := state.Trade(target.ID, p.TradeID)
 	if err := holdUnlessKnown(trade); err != nil {
@@ -372,13 +364,9 @@ func importCancel(state *domain.AppState, sourceID string, target *domain.Colony
 	if p.BuyerColonyID != sourceID {
 		return nil, false, domain.BadRequest("cancel buyer colony does not match envelope source")
 	}
-	buyerKey, err := foreignUserKey(state, p.BuyerUserID, sourceID, p.BuyerPublicKey)
-	if err != nil {
-		return nil, false, err
-	}
 	signable := domain.CancelUserSignable{TradeID: p.TradeID, BuyerUserID: p.BuyerUserID, BuyerColonyID: p.BuyerColonyID, RequestedAt: p.RequestedAt}
-	if err := domain.VerifyWithPublicKey(buyerKey, signable, p.BuyerSignature); err != nil {
-		return nil, false, domain.BadRequest("invalid buyer signature")
+	if err := verifyPeerUser(state, p.BuyerUserID, sourceID, p.BuyerPublicKey, signable, p.BuyerSignature); err != nil {
+		return nil, false, err
 	}
 	trade := state.Trade(target.ID, p.TradeID)
 	if err := holdUnlessKnown(trade); err != nil {

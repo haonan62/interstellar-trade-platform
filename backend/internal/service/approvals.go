@@ -47,17 +47,9 @@ func (s *Service) SetPolicy(token, colonyID string, req PolicyRequest) (PolicyOu
 	if req.MintCap == nil && req.RequireDualControl == nil {
 		return PolicyOutcome{}, domain.BadRequest("mint_cap or require_dual_control is required")
 	}
-	return storage.StoreUpdateScoped(s.store, storage.Scope{Tokens: []string{token}, Colonies: []string{colonyID}}, func(state *domain.AppState) (PolicyOutcome, error) {
-		actor, err := actorFromToken(state, token)
-		if err != nil {
-			return PolicyOutcome{}, err
-		}
+	return updateColony(s, token, colonyID, storage.Scope{}, func(state *domain.AppState, actor *domain.User, colony *domain.Colony) (PolicyOutcome, error) {
 		if !domain.HasRole(actor, "super_admin") {
 			return PolicyOutcome{}, domain.Forbidden("only super_admin can change supply policy")
-		}
-		colony := state.Colonies[colonyID]
-		if colony == nil {
-			return PolicyOutcome{}, domain.NotFound("colony not found")
 		}
 		if err := validatePolicy(colony, req); err != nil {
 			return PolicyOutcome{}, err
@@ -120,24 +112,17 @@ func applyPolicy(colony *domain.Colony, req PolicyRequest, actorID, approvedBy s
 // the colony's cap and the escrow stays open. If a refund arrives after all, it
 // cancels that mint; if a settlement arrives, the mint remains.
 func (s *Service) ProposeForceRefund(token, tradeID string) (domain.PendingAction, error) {
-	return storage.StoreUpdateScoped(s.store, storage.Scope{Tokens: []string{token}, Trades: []string{tradeID}}, func(state *domain.AppState) (domain.PendingAction, error) {
-		actor, err := actorFromToken(state, token)
-		if err != nil {
-			return domain.PendingAction{}, err
-		}
-		trade, err := findRecord(state, actor, tradeID, "", isBuyerRecord)
-		if err != nil {
-			return domain.PendingAction{}, err
-		}
-		if !canManageColony(actor, trade.ColonyID) {
+	colonyID, err := s.tradeColony(token, tradeID, "", isBuyerRecord)
+	if err != nil {
+		return domain.PendingAction{}, err
+	}
+	return updateColony(s, token, colonyID, storage.Scope{Trades: []string{tradeID}}, func(state *domain.AppState, actor *domain.User, colony *domain.Colony) (domain.PendingAction, error) {
+		if !canManageColony(actor, colony.ID) {
 			return domain.PendingAction{}, domain.Forbidden("only an admin of the buyer colony can propose a force refund")
 		}
+		trade := state.Trade(colony.ID, tradeID)
 		if err := canForceRefund(trade); err != nil {
 			return domain.PendingAction{}, err
-		}
-		colony := state.Colonies[trade.ColonyID]
-		if colony == nil {
-			return domain.PendingAction{}, domain.NotFound("buyer colony not found")
 		}
 		pa, err := newPendingAction(state, actor, "force_refund", trade.ColonyID)
 		if err != nil {
@@ -183,11 +168,11 @@ func (s *Service) ListApprovals(token string) ([]domain.PendingAction, error) {
 // DecideApproval approves (and executes) or rejects a pending action. The
 // proposer can never approve their own proposal.
 func (s *Service) DecideApproval(token, actionID string, approve bool) (domain.PendingAction, error) {
-	return storage.StoreUpdateScoped(s.store, storage.Scope{Tokens: []string{token}, Actions: []string{actionID}}, func(state *domain.AppState) (domain.PendingAction, error) {
-		actor, err := actorFromToken(state, token)
-		if err != nil {
-			return domain.PendingAction{}, err
-		}
+	colonyID, err := s.actionColony(token, actionID)
+	if err != nil {
+		return domain.PendingAction{}, err
+	}
+	return updateColony(s, token, colonyID, storage.Scope{Actions: []string{actionID}}, func(state *domain.AppState, actor *domain.User, colony *domain.Colony) (domain.PendingAction, error) {
 		pa := state.PendingActions[actionID]
 		if pa == nil {
 			return domain.PendingAction{}, domain.NotFound("approval not found")
@@ -203,10 +188,6 @@ func (s *Service) DecideApproval(token, actionID string, approve bool) (domain.P
 		}
 		if exp, err := time.Parse(time.RFC3339, pa.ExpiresAt); err != nil || domain.NowFn().After(exp) {
 			return domain.PendingAction{}, domain.Conflict("approval has expired")
-		}
-		colony := state.Colonies[pa.ColonyID]
-		if colony == nil {
-			return domain.PendingAction{}, domain.NotFound("colony not found")
 		}
 		// Without dual control a colony admin can create further admins, so two
 		// of them are no proof of two people: one side must be a super_admin.

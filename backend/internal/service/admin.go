@@ -63,27 +63,22 @@ func (s *Service) TrustPeer(token, colonyID string, req TrustPeerRequest) (domai
 	if peerID == "" {
 		return domain.ColonyView{}, domain.BadRequest("card or peer_colony_id is required")
 	}
-	return storage.StoreUpdateScoped(s.store, storage.Scope{Tokens: []string{token}, Colonies: []string{colonyID, peerID}}, func(state *domain.AppState) (domain.ColonyView, error) {
-		actor, err := actorFromToken(state, token)
-		if err != nil {
-			return domain.ColonyView{}, err
-		}
-		colony := state.Colonies[colonyID]
-		if colony == nil {
-			return domain.ColonyView{}, domain.NotFound("colony not found")
-		}
+	hosted, err := s.hostedCard(token, peerID)
+	if err != nil {
+		return domain.ColonyView{}, err
+	}
+	card := req.Card
+	switch {
+	case card == nil && hosted == nil:
+		return domain.ColonyView{}, domain.NotFound("peer colony is not on this server; use its colony card")
+	case card == nil:
+		card = hosted
+	case hosted != nil && hosted.PublicKey != card.PublicKey:
+		return domain.ColonyView{}, domain.BadRequest("the card's key is not the key of the colony with this id")
+	}
+	return updateColony(s, token, colonyID, storage.Scope{}, func(state *domain.AppState, actor *domain.User, colony *domain.Colony) (domain.ColonyView, error) {
 		if !canManageColony(actor, colonyID) {
 			return domain.ColonyView{}, domain.Forbidden("not allowed to trust peers for this colony")
-		}
-		card, hosted := req.Card, state.Colonies[peerID]
-		switch {
-		case card == nil && hosted == nil:
-			return domain.ColonyView{}, domain.NotFound("peer colony is not on this server; use its colony card")
-		case card == nil:
-			c := cardOf(hosted)
-			card = &c
-		case hosted != nil && hosted.PublicKey != card.PublicKey:
-			return domain.ColonyView{}, domain.BadRequest("the card's key is not the key of the colony with this id")
 		}
 		// Never swap a key silently: that is what an impostor would ask for.
 		if old := colony.TrustedColonies[peerID]; old != "" && old != card.PublicKey {
@@ -113,15 +108,7 @@ func (s *Service) RevokeTrust(token, colonyID string, req TrustPeerRequest) (dom
 	if req.PeerColonyID == colonyID {
 		return domain.ColonyView{}, domain.BadRequest("a colony cannot revoke trust in itself")
 	}
-	return storage.StoreUpdateScoped(s.store, storage.Scope{Tokens: []string{token}, Colonies: []string{colonyID}}, func(state *domain.AppState) (domain.ColonyView, error) {
-		actor, err := actorFromToken(state, token)
-		if err != nil {
-			return domain.ColonyView{}, err
-		}
-		colony := state.Colonies[colonyID]
-		if colony == nil {
-			return domain.ColonyView{}, domain.NotFound("colony not found")
-		}
+	return updateColony(s, token, colonyID, storage.Scope{}, func(state *domain.AppState, actor *domain.User, colony *domain.Colony) (domain.ColonyView, error) {
 		if !canManageColony(actor, colonyID) {
 			return domain.ColonyView{}, domain.Forbidden("not allowed to change trust for this colony")
 		}
@@ -234,17 +221,9 @@ func (s *Service) mint(token string, req MintRequest, allowPropose bool) (MintOu
 	if !domain.ValidAmount(req.Amount) {
 		return MintOutcome{}, domain.BadRequest("amount must be positive and at most the per-mint limit")
 	}
-	return storage.StoreUpdateScoped(s.store, storage.Scope{Tokens: []string{token}, Colonies: []string{req.ColonyID}, Users: []string{req.UserID}}, func(state *domain.AppState) (MintOutcome, error) {
-		actor, err := actorFromToken(state, token)
-		if err != nil {
-			return MintOutcome{}, err
-		}
+	return updateColony(s, token, req.ColonyID, storage.Scope{Users: []string{req.UserID}}, func(state *domain.AppState, actor *domain.User, colony *domain.Colony) (MintOutcome, error) {
 		if !canManageColony(actor, req.ColonyID) {
 			return MintOutcome{}, domain.Forbidden("not allowed to mint in this colony")
-		}
-		colony := state.Colonies[req.ColonyID]
-		if colony == nil {
-			return MintOutcome{}, domain.NotFound("colony not found")
 		}
 		if colony.Accounts[req.UserID] == nil {
 			return MintOutcome{}, domain.NotFound("account not found")

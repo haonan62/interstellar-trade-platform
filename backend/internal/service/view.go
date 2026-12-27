@@ -55,6 +55,13 @@ func (s *Service) Dashboard(token string) (domain.Dashboard, error) {
 			}
 			d.ColonySummaries = append(d.ColonySummaries, summary)
 		}
+		if !domain.HasRole(actor, "super_admin") { // other colonies' numbers are theirs
+			d.Counts.Colonies, d.Counts.Users, d.Counts.Accounts = len(d.ColonySummaries), 0, 0
+			for _, sum := range d.ColonySummaries {
+				d.Counts.Users += sum.Accounts // every user of a colony has an account
+				d.Counts.Accounts += sum.Accounts
+			}
+		}
 		trades := filterTradesForActor(state, actor)
 		if len(trades) > 10 {
 			trades = trades[:10]
@@ -65,17 +72,24 @@ func (s *Service) Dashboard(token string) (domain.Dashboard, error) {
 }
 func (s *Service) ListColonies(token string) ([]domain.ColonyView, error) {
 	return storage.StoreReadScoped(s.store, storage.Scope{Tokens: []string{token}, ColonyHeaders: true}, func(state *domain.AppState) ([]domain.ColonyView, error) {
-		if _, err := actorFromToken(state, token); err != nil {
+		actor, err := actorFromToken(state, token)
+		if err != nil {
 			return nil, err
 		}
 		out := make([]domain.ColonyView, 0, len(state.Colonies))
 		for _, c := range state.Colonies {
-			out = append(out, toColonyView(c))
+			if belongsTo(actor, c.ID) {
+				out = append(out, toColonyView(c))
+			} else {
+				out = append(out, strangerView(c))
+			}
 		}
 		domain.SortColonies(out)
 		return out, nil
 	})
 }
+
+// ListUsers returns the caller's own colony, or everyone for a super_admin.
 func (s *Service) ListUsers(token string) ([]domain.UserView, error) {
 	return storage.StoreReadScoped(s.store, storage.Scope{Tokens: []string{token}, AllUsers: true, UserLimit: 1000}, func(state *domain.AppState) ([]domain.UserView, error) {
 		actor, err := actorFromToken(state, token)
@@ -84,23 +98,15 @@ func (s *Service) ListUsers(token string) ([]domain.UserView, error) {
 		}
 		out := make([]domain.UserView, 0, len(state.Users))
 		for _, u := range state.Users {
-			out = append(out, userViewFor(actor, u))
+			if u.ID == actor.ID || belongsTo(actor, u.ColonyID) {
+				out = append(out, toUserView(u))
+			}
 		}
 		domain.SortUsers(out)
 		return out, nil
 	})
 }
 
-// userViewFor limits what one user learns about another. super_admin and the
-// user's own colony see the full view. Everyone else only gets what is needed
-// to pick a trade counterparty (id, username, display name, colony, active):
-// no roles, creation time or MFA state.
-func userViewFor(actor, u *domain.User) domain.UserView {
-	if domain.HasRole(actor, "super_admin") || actor.ID == u.ID || (actor.ColonyID != "" && actor.ColonyID == u.ColonyID) {
-		return toUserView(u)
-	}
-	return domain.UserView{ID: u.ID, Username: u.Username, DisplayName: u.DisplayName, ColonyID: u.ColonyID, Roles: []string{}, Active: u.Active}
-}
 func (s *Service) ListAccounts(token string) ([]domain.AccountView, error) {
 	return storage.StoreReadScoped(s.store, storage.Scope{Tokens: []string{token}, ColonyHeaders: true, AccountsLimit: 2000}, func(state *domain.AppState) ([]domain.AccountView, error) {
 		actor, err := actorFromToken(state, token)
@@ -146,7 +152,7 @@ func (s *Service) GetTrade(token, tradeID, colonyID string) (domain.TradeView, e
 		if err != nil {
 			return domain.TradeView{}, err
 		}
-		return toTradeView(state, trade), nil
+		return toTradeView(trade), nil
 	})
 }
 
@@ -194,7 +200,7 @@ func filterTradesForActor(state *domain.AppState, actor *domain.User) []domain.T
 	out := []domain.TradeView{}
 	for _, t := range state.Trades {
 		if tradeVisibleToActor(t, actor) {
-			out = append(out, toTradeView(state, t))
+			out = append(out, toTradeView(t))
 		}
 	}
 	domain.SortTrades(out)
@@ -243,6 +249,13 @@ func toUserView(user *domain.User) domain.UserView {
 	sort.Strings(roles)
 	return domain.UserView{ID: user.ID, Username: user.Username, DisplayName: user.DisplayName, ColonyID: user.ColonyID, Roles: roles, CreatedAt: user.CreatedAt, Active: user.Active, MFAEnabled: user.MFAEnabled}
 }
+
+// strangerView is what users of one colony see of another on the same server:
+// its card, which is public. Its books, policy and peers are its own business.
+func strangerView(c *domain.Colony) domain.ColonyView {
+	card := cardOf(c)
+	return domain.ColonyView{ID: card.ID, Name: card.Name, PublicKey: card.PublicKey, Fingerprint: card.Fingerprint, CardOnly: true, TrustedColonies: map[string]string{}, PeerNames: map[string]string{}, NetObligations: map[string]int64{}, NetClaims: map[string]int64{}}
+}
 func toColonyView(colony *domain.Colony) domain.ColonyView {
 	if colony == nil {
 		return domain.ColonyView{}
@@ -262,7 +275,7 @@ func toColonyView(colony *domain.Colony) domain.ColonyView {
 	}
 	return domain.ColonyView{ID: colony.ID, Name: colony.Name, PublicKey: colony.PublicKey, CreatedAt: colony.CreatedAt, Fingerprint: domain.Fingerprint(colony.ID, colony.PublicKey), TrustedColonies: trusted, PeerNames: names, NetObligations: obligations, NetClaims: claims, MintCap: domain.EffectiveMintCap(colony), MintedTotal: colony.MintedTotal, RequireDualControl: colony.RequireDualControl}
 }
-func toTradeView(state *domain.AppState, trade *domain.Trade) domain.TradeView {
+func toTradeView(trade *domain.Trade) domain.TradeView {
 	view := domain.TradeView{ID: trade.ID, ColonyID: trade.ColonyID, Side: trade.Side(), Asset: trade.Asset, Price: trade.Price, SellerUserID: trade.SellerUserID, SellerName: trade.SellerName, SellerColonyID: trade.SellerColonyID, SellerColonyName: trade.SellerColonyName, BuyerUserID: trade.BuyerUserID, BuyerName: trade.BuyerName, BuyerColonyID: trade.BuyerColonyID, BuyerColonyName: trade.BuyerColonyName, Status: trade.Status, CreatedAt: trade.CreatedAt, AcceptedAt: trade.AcceptedAt, SettledAt: trade.SettledAt, CompletedAt: trade.CompletedAt, OfferEnvelopeID: trade.OfferEnvelopeID, AcceptanceEnvelopeID: trade.AcceptanceEnvelopeID, SettlementEnvelopeID: trade.SettlementEnvelopeID, ExpiresAt: trade.ExpiresAt, SettleBy: trade.SettleBy, RefundedAt: trade.RefundedAt, ForceRefundedAt: trade.ForceRefundedAt, Reason: trade.Reason}
 	if view.BuyerName == "" {
 		view.BuyerName = trade.BuyerUsername

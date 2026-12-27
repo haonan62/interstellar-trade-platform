@@ -374,31 +374,34 @@ func TestResetMFA(t *testing.T) {
 
 // ---- visibility ----
 
-func TestListUsersIsScoped(t *testing.T) {
+// Colonies on one server do not see each other's users, books or numbers.
+func TestOtherColoniesAreStrangers(t *testing.T) {
 	f := newFixture(t)
 	setClock(t, time.Now())
+	f.completeTrade(t, 100)
 	trader := mustLogin(t, f, "seller", "password-seller", "").Token // Earth
 	us, err := f.svc.ListUsers(trader)
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || len(us) != 1 || us[0].ID != f.seller || us[0].CreatedAt == "" {
+		t.Fatalf("a trader sees their own colony's users: %+v %v", us, err)
 	}
-	for _, u := range us {
-		switch {
-		case u.ColonyID == f.earth || u.ID == f.seller:
-			if u.CreatedAt == "" {
-				t.Fatalf("own colony should be full view: %+v", u)
-			}
-		default:
-			if len(u.Roles) != 0 || u.CreatedAt != "" || u.MFAEnabled {
-				t.Fatalf("foreign user leaks details: %+v", u)
-			}
+	if all, _ := f.svc.ListUsers(f.admin); len(all) != 3 {
+		t.Fatalf("super_admin sees everyone: %+v", all)
+	}
+	cs, err := f.svc.ListColonies(trader)
+	if err != nil || len(cs) != 2 {
+		t.Fatalf("%+v %v", cs, err)
+	}
+	for _, c := range cs {
+		if c.ID == f.earth && (c.CardOnly || c.NetClaims[f.mars] != 100) {
+			t.Errorf("own colony: %+v", c)
+		}
+		if c.ID == f.mars && (!c.CardOnly || c.PublicKey == "" || c.MintedTotal != 0 || len(c.TrustedColonies)+len(c.NetObligations) != 0) {
+			t.Errorf("another colony shows more than its card: %+v", c)
 		}
 	}
-	all, _ := f.svc.ListUsers(f.admin)
-	for _, u := range all {
-		if u.CreatedAt == "" {
-			t.Fatalf("super_admin should see full views: %+v", u)
-		}
+	d, err := f.svc.Dashboard(trader)
+	if err != nil || d.Counts.Colonies != 1 || d.Counts.Users != 1 || d.Counts.Accounts != 1 || d.Counts.Trades != 1 {
+		t.Errorf("dashboard counts other colonies: %+v %v", d.Counts, err)
 	}
 }
 
