@@ -38,7 +38,10 @@ func (s *Service) CreateColony(token string, req CreateColonyRequest) (domain.Co
 		if err != nil {
 			return domain.ColonyView{}, domain.InternalErr(err.Error())
 		}
-		colony := &domain.Colony{ID: colonyID, Name: name, PublicKey: pub, PrivateKey: priv, CreatedAt: domain.NowUTC(), TrustedColonies: map[string]string{colonyID: pub}, Accounts: map[string]*domain.Account{}, ProcessedEnvelopes: map[string]bool{}, Outbox: []*domain.Envelope{}, Ledger: []*domain.LedgerEntry{}, NetObligations: map[string]int64{}, NetClaims: map[string]int64{}, RevokedColonies: map[string]string{}, PeerNames: map[string]string{}}
+		colony := &domain.Colony{ID: colonyID, Name: name, PublicKey: pub, CreatedAt: domain.NowUTC(), TrustedColonies: map[string]string{colonyID: pub}, Accounts: map[string]*domain.Account{}, ProcessedEnvelopes: map[string]bool{}, Outbox: []*domain.Envelope{}, Ledger: []*domain.LedgerEntry{}, NetObligations: map[string]int64{}, NetClaims: map[string]int64{}, RevokedColonies: map[string]string{}, PeerNames: map[string]string{}}
+		if colony.PrivateKey, err = domain.SealKey(colony.KeyOwner(), priv); err != nil {
+			return domain.ColonyView{}, domain.InternalErr(err.Error())
+		}
 		state.Colonies[colony.ID] = colony
 		if err := appendLedger(colony, "colony_created", actor.ID, map[string]any{"colony_id": colony.ID, "name": colony.Name}); err != nil {
 			return domain.ColonyView{}, domain.InternalErr(err.Error())

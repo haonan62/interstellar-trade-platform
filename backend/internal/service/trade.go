@@ -42,6 +42,9 @@ func (s *Service) CreateOffer(token string, req CreateOfferRequest) (domain.Trad
 	if utf8.RuneCountInString(asset) > MaxAssetLen {
 		return domain.TradeView{}, domain.BadRequest(fmt.Sprintf("asset must be at most %d characters", MaxAssetLen))
 	}
+	if !domain.OneLine(asset) {
+		return domain.TradeView{}, domain.BadRequest("asset must not contain line breaks or control characters")
+	}
 	ttl, err := duration("ttl_seconds", req.TTLSeconds, DefaultOfferTTL, MinOfferTTL, MaxOfferTTL)
 	if err != nil {
 		return domain.TradeView{}, err
@@ -83,11 +86,11 @@ func (s *Service) CreateOffer(token string, req CreateOfferRequest) (domain.Trad
 		trade.CreatedAt = domain.NowUTC()
 		trade.ExpiresAt = expires.Format(time.RFC3339)
 		trade.SettleBy = expires.Add(settle).Format(time.RFC3339)
-		signable := domain.OfferUserSignable{TradeID: trade.ID, Asset: asset, Price: req.Price, SellerUserID: seller.ID, SellerColonyID: colony.ID, BuyerUserID: trade.BuyerUserID, BuyerColonyID: trade.BuyerColonyID, CreatedAt: trade.CreatedAt, ExpiresAt: trade.ExpiresAt, SettleBy: trade.SettleBy, BuyerUsername: trade.BuyerUsername}
-		if trade.SellerSignature, err = domain.SignWithPrivateKey(seller.PrivateKey, signable); err != nil {
-			return domain.TradeView{}, domain.InternalErr(err.Error())
+		terms := domain.OfferPayload{TradeID: trade.ID, Asset: asset, Price: req.Price, SellerUserID: seller.ID, SellerColonyID: colony.ID, BuyerUserID: trade.BuyerUserID, BuyerUsername: trade.BuyerUsername, BuyerColonyID: trade.BuyerColonyID, CreatedAt: trade.CreatedAt, ExpiresAt: trade.ExpiresAt, SettleBy: trade.SettleBy}
+		if trade.SignedOffer, err = seller.SignTerms(&terms); err != nil {
+			return domain.TradeView{}, err
 		}
-		payload := domain.OfferPayload{TradeID: trade.ID, Asset: asset, Price: req.Price, SellerUserID: seller.ID, SellerName: seller.DisplayName, SellerColonyID: colony.ID, BuyerUserID: trade.BuyerUserID, BuyerName: trade.BuyerName, BuyerColonyID: trade.BuyerColonyID, CreatedAt: trade.CreatedAt, ExpiresAt: trade.ExpiresAt, SellerSignature: trade.SellerSignature, SellerPublicKey: seller.PublicKey, SettleBy: trade.SettleBy, BuyerUsername: trade.BuyerUsername}
+		payload := domain.OfferPayload{TradeID: trade.ID, SellerName: seller.DisplayName, BuyerName: trade.BuyerName, Signed: trade.SignedOffer}
 		env, err := newEnvelope(colony, "offer", trade.BuyerColonyID, payload, trade.CreatedAt)
 		if err != nil {
 			return domain.TradeView{}, err
@@ -202,12 +205,12 @@ func (s *Service) AcceptTrade(token, tradeID string) (domain.TradeView, error) {
 			return domain.TradeView{}, domain.Conflict("insufficient buyer balance")
 		}
 		acceptedAt := domain.NowUTC()
-		signable := domain.AcceptanceUserSignable{TradeID: trade.ID, BuyerUserID: buyer.ID, BuyerColonyID: colony.ID, DebitAmount: trade.Price, AcceptedAt: acceptedAt}
-		buyerSig, err := domain.SignWithPrivateKey(buyer.PrivateKey, signable)
+		terms := domain.AcceptancePayload{TradeID: trade.ID, OfferSHA256: trade.SignedOffer.SHA256(), DebitAmount: trade.Price, SellerColonyID: trade.SellerColonyID, BuyerUserID: buyer.ID, BuyerColonyID: colony.ID, AcceptedAt: acceptedAt}
+		signed, err := buyer.SignTerms(&terms)
 		if err != nil {
-			return domain.TradeView{}, domain.InternalErr(err.Error())
+			return domain.TradeView{}, err
 		}
-		payload := domain.AcceptancePayload{TradeID: trade.ID, BuyerUserID: buyer.ID, BuyerColonyID: colony.ID, DebitAmount: trade.Price, AcceptedAt: acceptedAt, BuyerSignature: buyerSig, BuyerPublicKey: buyer.PublicKey, BuyerName: buyer.DisplayName}
+		payload := domain.AcceptancePayload{TradeID: trade.ID, BuyerName: buyer.DisplayName, Signed: signed}
 		env, err := newEnvelope(colony, "acceptance", trade.SellerColonyID, payload, acceptedAt)
 		if err != nil {
 			return domain.TradeView{}, err
@@ -219,7 +222,7 @@ func (s *Service) AcceptTrade(token, tradeID string) (domain.TradeView, error) {
 		acc.Balance -= trade.Price
 		colony.Outbox = append(colony.Outbox, env)
 		trade.AcceptedAt = acceptedAt
-		trade.BuyerSignature = buyerSig
+		trade.SignedAcceptance = signed
 		trade.AcceptanceEnvelopeID = env.ID
 		if err := appendLedger(colony, "trade_accepted", actor.ID, map[string]any{"trade_id": trade.ID, "debit_amount": trade.Price, "new_balance": acc.Balance, "envelope_id": env.ID}); err != nil {
 			return domain.TradeView{}, domain.InternalErr(err.Error())
@@ -312,7 +315,7 @@ func (s *Service) ImportBundle(token string, req ImportBundleRequest) (ImportBun
 	if req.ColonyID == "" {
 		return ImportBundleResult{}, domain.BadRequest("colony_id is required")
 	}
-	return updateColony(s, token, req.ColonyID, bundleScope(req), func(state *domain.AppState, actor *domain.User, target *domain.Colony) (ImportBundleResult, error) {
+	return updateColony(s, token, req.ColonyID, messageScope(req.Bundle.Messages...), func(state *domain.AppState, actor *domain.User, target *domain.Colony) (ImportBundleResult, error) {
 		if !canRelay(actor, req.ColonyID) {
 			return ImportBundleResult{}, domain.Forbidden("not allowed to import for this colony")
 		}

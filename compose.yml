@@ -25,6 +25,8 @@ services:
       - CORS_ORIGINS=${CORS_ORIGINS:-}
       - BOOTSTRAP_TOKEN=${BOOTSTRAP_TOKEN:-}
       - REQUIRE_ADMIN_MFA=${REQUIRE_ADMIN_MFA:-false}
+      - KEY_ENCRYPTION_KEY=${KEY_ENCRYPTION_KEY:-}
+      - KEY_ENCRYPTION_KEY_PREVIOUS=${KEY_ENCRYPTION_KEY_PREVIOUS:-}
       - LOG_LEVEL=${LOG_LEVEL:-info}
       - INTEGRITY_INTERVAL=${INTEGRITY_INTERVAL:-1h}
       # Prometheus endpoint, reachable only on the compose network (not published).

@@ -50,6 +50,28 @@ func envDuration(key string, def time.Duration) time.Duration {
 	return d
 }
 
+// protectKeys sets up the encryption of signing keys. The master key is read from
+// the environment only: a flag would show up in the process list.
+func protectKeys(svc *service.Service) {
+	current := os.Getenv("KEY_ENCRYPTION_KEY")
+	if current == "" {
+		slog.Warn("KEY_ENCRYPTION_KEY is not set: signing keys are stored in plain text")
+	} else {
+		keys, err := domain.NewKeyring(current, splitCSV(os.Getenv("KEY_ENCRYPTION_KEY_PREVIOUS"))...)
+		if err != nil {
+			fatal("KEY_ENCRYPTION_KEY or KEY_ENCRYPTION_KEY_PREVIOUS", "error", err.Error())
+		}
+		domain.SetKeyring(keys)
+	}
+	n, err := svc.ProtectKeys()
+	if err != nil {
+		fatal("signing keys cannot be used; check KEY_ENCRYPTION_KEY", "error", err.Error())
+	}
+	if n > 0 {
+		slog.Info("encrypted signing keys", "count", n)
+	}
+}
+
 // checkIntegrity runs one verification and reports it to logs and metrics. A
 // problem never stops the server: an operator has to decide what to do.
 func checkIntegrity(ctx context.Context, svc *service.Service, m *httpapi.Metrics) {
@@ -161,6 +183,7 @@ func main() {
 		}
 	}
 	svc := service.NewService(store)
+	protectKeys(svc)
 
 	// Bootstrap gate. Without a token nobody could bootstrap, so when the
 	// system is still empty and none was configured, make one and say so once.

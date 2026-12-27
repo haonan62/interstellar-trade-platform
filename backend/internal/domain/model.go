@@ -142,16 +142,20 @@ type Trade struct {
 	SettlementEnvelopeID string `json:"settlement_envelope_id,omitempty"`
 	SellerSignature      string `json:"seller_signature,omitempty"`
 	BuyerSignature       string `json:"buyer_signature,omitempty"`
-	CreatedAt            string `json:"created_at"`
-	AcceptedAt           string `json:"accepted_at,omitempty"`
-	SettledAt            string `json:"settled_at,omitempty"`
-	CompletedAt          string `json:"completed_at,omitempty"`
-	ExpiresAt            string `json:"expires_at,omitempty"`
-	SettleBy             string `json:"settle_by,omitempty"`
-	RefundedAt           string `json:"refunded_at,omitempty"`
-	CancelEnvelopeID     string `json:"cancel_envelope_id,omitempty"`
-	RefundEnvelopeID     string `json:"refund_envelope_id,omitempty"`
-	Reason               string `json:"reason,omitempty"` // why it was refunded or rejected
+	// What the two users signed, kept as evidence. Trades from before signed texts
+	// have only the signatures above.
+	SignedOffer      *SignedText `json:"signed_offer,omitempty"`
+	SignedAcceptance *SignedText `json:"signed_acceptance,omitempty"`
+	CreatedAt        string      `json:"created_at"`
+	AcceptedAt       string      `json:"accepted_at,omitempty"`
+	SettledAt        string      `json:"settled_at,omitempty"`
+	CompletedAt      string      `json:"completed_at,omitempty"`
+	ExpiresAt        string      `json:"expires_at,omitempty"`
+	SettleBy         string      `json:"settle_by,omitempty"`
+	RefundedAt       string      `json:"refunded_at,omitempty"`
+	CancelEnvelopeID string      `json:"cancel_envelope_id,omitempty"`
+	RefundEnvelopeID string      `json:"refund_envelope_id,omitempty"`
+	Reason           string      `json:"reason,omitempty"` // why it was refunded or rejected
 	// ForceRefundedAt: the buyer got new money while the payment stays in
 	// escrow. A refund that arrives later cancels that mint.
 	ForceRefundedAt string `json:"force_refunded_at,omitempty"`
@@ -255,19 +259,23 @@ type OfferUserSignable struct {
 	BuyerUsername string `json:"buyer_username,omitempty"`
 }
 
+// OfferPayload is sent as trade ID, names and Signed; the other fields are read
+// from the signed text. Older messages have them in the payload instead, with
+// SellerSignature over an OfferUserSignable. The same goes for AcceptancePayload
+// and CancelPayload.
 type OfferPayload struct {
 	TradeID         string `json:"trade_id"`
-	Asset           string `json:"asset"`
-	Price           int64  `json:"price"`
-	SellerUserID    string `json:"seller_user_id"`
-	SellerName      string `json:"seller_name"`
-	SellerColonyID  string `json:"seller_colony_id"`
-	BuyerUserID     string `json:"buyer_user_id"`
-	BuyerName       string `json:"buyer_name"`
-	BuyerColonyID   string `json:"buyer_colony_id"`
-	CreatedAt       string `json:"created_at"`
+	Asset           string `json:"asset,omitempty"`
+	Price           int64  `json:"price,omitempty"`
+	SellerUserID    string `json:"seller_user_id,omitempty"`
+	SellerName      string `json:"seller_name,omitempty"`
+	SellerColonyID  string `json:"seller_colony_id,omitempty"`
+	BuyerUserID     string `json:"buyer_user_id,omitempty"`
+	BuyerName       string `json:"buyer_name,omitempty"`
+	BuyerColonyID   string `json:"buyer_colony_id,omitempty"`
+	CreatedAt       string `json:"created_at,omitempty"`
 	ExpiresAt       string `json:"expires_at,omitempty"`
-	SellerSignature string `json:"seller_signature"`
+	SellerSignature string `json:"seller_signature,omitempty"`
 	// SellerPublicKey lets the buyer colony check the signature; the seller
 	// colony vouches for it by signing the envelope. Empty in older messages.
 	SellerPublicKey string `json:"seller_public_key,omitempty"`
@@ -275,7 +283,8 @@ type OfferPayload struct {
 	SettleBy string `json:"settle_by,omitempty"`
 	// BuyerUsername addresses a buyer the seller colony does not know; then
 	// BuyerUserID is empty and the buyer colony looks the name up.
-	BuyerUsername string `json:"buyer_username,omitempty"`
+	BuyerUsername string      `json:"buyer_username,omitempty"`
+	Signed        *SignedText `json:"signed,omitempty"`
 }
 
 // OfferWithdrawnPayload tells the buyer colony that the seller withdrew.
@@ -305,14 +314,17 @@ type AcceptanceUserSignable struct {
 }
 
 type AcceptancePayload struct {
-	TradeID        string `json:"trade_id"`
-	BuyerUserID    string `json:"buyer_user_id"`
-	BuyerColonyID  string `json:"buyer_colony_id"`
-	DebitAmount    int64  `json:"debit_amount"`
-	AcceptedAt     string `json:"accepted_at"`
-	BuyerSignature string `json:"buyer_signature"`
-	BuyerPublicKey string `json:"buyer_public_key,omitempty"` // see OfferPayload.SellerPublicKey
-	BuyerName      string `json:"buyer_name,omitempty"`
+	TradeID        string      `json:"trade_id"`
+	BuyerUserID    string      `json:"buyer_user_id,omitempty"`
+	BuyerColonyID  string      `json:"buyer_colony_id,omitempty"`
+	DebitAmount    int64       `json:"debit_amount,omitempty"`
+	AcceptedAt     string      `json:"accepted_at,omitempty"`
+	BuyerSignature string      `json:"buyer_signature,omitempty"`
+	BuyerPublicKey string      `json:"buyer_public_key,omitempty"` // see OfferPayload.SellerPublicKey
+	BuyerName      string      `json:"buyer_name,omitempty"`
+	OfferSHA256    string      `json:"offer_sha256,omitempty"` // SHA256 of the signed offer
+	SellerColonyID string      `json:"seller_colony_id,omitempty"`
+	Signed         *SignedText `json:"signed,omitempty"`
 }
 
 type SettlementPayload struct {
@@ -334,12 +346,14 @@ type CancelUserSignable struct {
 }
 
 type CancelPayload struct {
-	TradeID        string `json:"trade_id"`
-	BuyerUserID    string `json:"buyer_user_id"`
-	BuyerColonyID  string `json:"buyer_colony_id"`
-	RequestedAt    string `json:"requested_at"`
-	BuyerSignature string `json:"buyer_signature"`
-	BuyerPublicKey string `json:"buyer_public_key,omitempty"` // see OfferPayload.SellerPublicKey
+	TradeID        string      `json:"trade_id"`
+	BuyerUserID    string      `json:"buyer_user_id,omitempty"`
+	BuyerColonyID  string      `json:"buyer_colony_id,omitempty"`
+	RequestedAt    string      `json:"requested_at,omitempty"`
+	BuyerSignature string      `json:"buyer_signature,omitempty"`
+	BuyerPublicKey string      `json:"buyer_public_key,omitempty"` // see OfferPayload.SellerPublicKey
+	SellerColonyID string      `json:"seller_colony_id,omitempty"`
+	Signed         *SignedText `json:"signed,omitempty"`
 }
 
 // RefundPayload is the seller colony's authoritative decision that it did NOT

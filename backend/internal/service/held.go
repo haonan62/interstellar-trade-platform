@@ -93,7 +93,7 @@ type HeldResult struct {
 // ResolveHeld retries a held message, or discards it for good. Discarding
 // changes no trade and no balance.
 func (s *Service) ResolveHeld(token, colonyID, envelopeID string, discard bool) (HeldResult, error) {
-	// The trade must be known before loading its records.
+	// The message must be known before loading what it touches.
 	held, err := s.ListHeld(token, colonyID)
 	if err != nil {
 		return HeldResult{}, err
@@ -102,7 +102,7 @@ func (s *Service) ResolveHeld(token, colonyID, envelopeID string, discard bool) 
 	if i < 0 {
 		return HeldResult{}, domain.NotFound("held message not found")
 	}
-	return updateColony(s, token, colonyID, storage.Scope{Trades: []string{held[i].TradeID}}, func(state *domain.AppState, actor *domain.User, colony *domain.Colony) (HeldResult, error) {
+	return updateColony(s, token, colonyID, messageScope(held[i].Envelope), func(state *domain.AppState, actor *domain.User, colony *domain.Colony) (HeldResult, error) {
 		if !canManageColony(actor, colonyID) {
 			return HeldResult{}, domain.Forbidden("only an admin of this colony can resolve held messages")
 		}

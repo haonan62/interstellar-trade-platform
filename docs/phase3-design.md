@@ -30,7 +30,7 @@ Still true after 3a: every write copies and rewrites the whole state file (the f
 
 ### Known gaps (not done)
 - Dashboard/list endpoints still return everything up to fixed caps (users 1000, accounts 2000, trades 500); they do not yet have cursor pagination in the REST API.
-- Secrets (user and colony private keys) are still stored in plaintext, now in Postgres JSON. That is Phase 2/4 work.
+- User and colony private keys are in Postgres JSON, in plaintext unless `KEY_ENCRYPTION_KEY` is set; see [signing-keys-design.md](signing-keys-design.md).
 - No read replicas, no PITR (needs a WAL-archiving server), no failover drill. Backups are logical only, see "Backups and restore drill".
 - Connection URL uses `sslmode=disable` in the compose example (private network only).
 - The old file store remains for development; it still has the global lock.
