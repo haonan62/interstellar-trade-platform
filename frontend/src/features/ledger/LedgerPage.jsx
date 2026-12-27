@@ -37,6 +37,7 @@ export default function LedgerPage() {
   const ledger = useLedger(colonyId)
   const integrity = useIntegrity()
   const verdict = integrity.data?.colonies?.find((c) => c.colony_id === colonyId)
+  const problem = [verdict?.problem, verdict?.books?.problem].filter(Boolean).join('; ')
   const [open, setOpen] = useState(null)
   const entries = ledger.data ?? []
   const breaks = chainBreaks(entries)
@@ -110,10 +111,10 @@ export default function LedgerPage() {
         </Alert>
       )}
       {verdict && (
-        <Alert severity={verdict.problem ? 'error' : 'success'} sx={{ mb: 2 }}>
-          {verdict.problem
-            ? `Server check found a problem: ${verdict.problem}.`
-            : `The server verified all ${verdict.entries} entries then present on ${formatDateTime(integrity.data.checked_at)}.`}
+        <Alert severity={problem ? 'error' : 'success'} sx={{ mb: 2 }}>
+          {problem
+            ? `Server check found a problem: ${problem}.`
+            : `The server verified all ${verdict.entries} entries then present, and that the colony's books balance, on ${formatDateTime(integrity.data.checked_at)}.`}
         </Alert>
       )}
       {integrity.data?.money?.problem && (

@@ -19,6 +19,34 @@ type ColonyIntegrity struct {
 	ColonyID string `json:"colony_id"`
 	Entries  int64  `json:"entries"` // verified, up to the first problem
 	Problem  string `json:"problem,omitempty"`
+	// Books checks the colony's own money without looking at any other colony.
+	Books ColonyBooks `json:"books"`
+}
+
+// ColonyBooks must satisfy balances + escrow == minted + claims - obligations.
+// Escrow is what the colony itself still holds for its buyers (InBuyerEscrow).
+type ColonyBooks struct {
+	Balances    int64  `json:"balances"`
+	Escrow      int64  `json:"escrow"`
+	Minted      int64  `json:"minted"`
+	Claims      int64  `json:"claims"`
+	Obligations int64  `json:"obligations"`
+	Problem     string `json:"problem,omitempty"`
+}
+
+// CheckBooks verifies c's books given the sums of its balances and escrow.
+func CheckBooks(c *Colony, balances, escrow int64) ColonyBooks {
+	b := ColonyBooks{Balances: balances, Escrow: escrow, Minted: c.MintedTotal}
+	for _, v := range c.NetClaims {
+		b.Claims += v
+	}
+	for _, v := range c.NetObligations {
+		b.Obligations += v
+	}
+	if b.Balances+b.Escrow != b.Minted+b.Claims-b.Obligations {
+		b.Problem = fmt.Sprintf("books do not balance: balances %d + escrow %d != minted %d + claims %d - obligations %d", b.Balances, b.Escrow, b.Minted, b.Claims, b.Obligations)
+	}
+	return b
 }
 
 // MoneyIntegrity checks balances + escrow == minted across all colonies.
@@ -39,7 +67,7 @@ func (m *MoneyIntegrity) Check() {
 func (r *IntegrityReport) Finish() {
 	r.OK = r.Money == nil || r.Money.Problem == ""
 	for _, c := range r.Colonies {
-		r.OK = r.OK && c.Problem == ""
+		r.OK = r.OK && c.Problem == "" && c.Books.Problem == ""
 	}
 }
 
@@ -48,6 +76,9 @@ func (r *IntegrityReport) Err() error {
 	for _, c := range r.Colonies {
 		if c.Problem != "" {
 			return fmt.Errorf("colony %s: %s", c.ColonyID, c.Problem)
+		}
+		if c.Books.Problem != "" {
+			return fmt.Errorf("colony %s: %s", c.ColonyID, c.Books.Problem)
 		}
 	}
 	if r.Money != nil && r.Money.Problem != "" {

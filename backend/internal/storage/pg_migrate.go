@@ -12,7 +12,7 @@ import (
 // VerifyStateIntegrity checks invariants that must hold before a state file is
 // trusted as the source of a migration:
 //   - every colony's ledger is a valid hash chain with contiguous sequence numbers;
-//   - sum(balances) + escrow == total minted supply (money conservation).
+//   - every colony's own books balance, and so does the total supply.
 func VerifyStateIntegrity(st *domain.AppState) error {
 	r := stateIntegrity(st)
 	if err := r.Err(); err != nil {

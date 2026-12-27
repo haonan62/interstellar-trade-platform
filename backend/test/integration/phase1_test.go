@@ -142,6 +142,21 @@ func TestPropertyLedgerConservation(t *testing.T) {
 							total += a.Balance
 						}
 					}
+					escrow := map[string]int64{}
+					for _, tr := range s.Trades {
+						if domain.InBuyerEscrow(tr.Status) {
+							escrow[tr.BuyerColonyID] += tr.Price
+						}
+					}
+					for id, c := range s.Colonies {
+						sum := int64(0)
+						for _, a := range c.Accounts {
+							sum += a.Balance
+						}
+						if b := domain.CheckBooks(c, sum, escrow[id]); b.Problem != "" {
+							t.Fatalf("seed %d step %d (%s): %s %s", seed, step, what, c.Name, b.Problem)
+						}
+					}
 					for _, tr := range s.Trades {
 						if domain.IsEscrowed(tr.Status) {
 							total += tr.Price
@@ -235,6 +250,7 @@ func TestPropertyLedgerConservation(t *testing.T) {
 				}
 				check(step, what)
 			}
+			f.checkPairs(t)
 			if r := f.integrity(t); !r.OK {
 				t.Fatalf("seed %d: integrity check failed: %v", seed, r.Err())
 			}

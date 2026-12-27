@@ -37,7 +37,8 @@ Compatibility notes
 - **Dual control**: where a colony requires it, only a super_admin can create, promote, reactivate or reset a colony_admin. Where it does not, a force refund needs a super_admin as proposer or approver. Admin accounts created before dual control was switched on are not re-checked: review them when enabling it.
 
 - **Trust revocation** (`POST /colonies/{id}/trust/revoke`): new offers and acceptances stop at once. Trades in progress wind down: an acceptance not yet credited is refunded, settlements and refunds are still imported, and offers in a bundle are skipped without failing it.
-- **Integrity check**: ledgers, mint totals and money conservation are re-verified at start-up and on a timer. The chain is not keyed, so this finds corruption and careless edits, not an attacker who rewrites the whole chain.
+- **Local books**: each colony writes only its own claims and obligations, and must satisfy balances + escrow = minted + claims - obligations on its own. A buyer colony now records its obligation when it imports the settlement. `net_obligations` in the API therefore rises later than `net_claims`; the difference is settlements in transit. Upgrades correct payments in transit once (PostgreSQL migration 003, `meta.books_version` in the state file).
+- **Integrity check**: ledgers, mint totals, each colony's books and money conservation are re-verified at start-up and on a timer. The chain is not keyed, so this finds corruption and careless edits, not an attacker who rewrites the whole chain.
 
 ## Original proposal (kept for reference)
 
