@@ -50,6 +50,9 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/colonies", a.handleCreateColony)
 	mux.HandleFunc("POST /api/v1/colonies/{id}/trust", a.handleTrustPeer)
 	mux.HandleFunc("POST /api/v1/colonies/{id}/trust/revoke", a.handleRevokeTrust)
+	mux.HandleFunc("POST /api/v1/colonies/{id}/trust/confirm-key", a.handleConfirmPeerKey)
+	mux.HandleFunc("POST /api/v1/colonies/{id}/key/replace", a.handleReplaceColonyKey)
+	mux.HandleFunc("POST /api/v1/colonies/{id}/key/retire-old", a.handleRetireColonyKey)
 	mux.HandleFunc("GET /api/v1/colonies/{id}/delivery", a.handleListDelivery)
 	mux.HandleFunc("GET /api/v1/colonies/{id}/held", a.handleListHeld)
 	mux.HandleFunc("POST /api/v1/colonies/{id}/held/{envelope}/retry", a.handleRetryHeld)
@@ -262,7 +265,7 @@ func (a *API) handleTrustPeer(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, v)
 }
 func (a *API) handleRevokeTrust(w http.ResponseWriter, r *http.Request) {
-	var req service.TrustPeerRequest
+	var req service.RevokeTrustRequest
 	if err := decodeJSON(r, &req); err != nil {
 		a.writeError(w, domain.BadRequest(err.Error()))
 		return

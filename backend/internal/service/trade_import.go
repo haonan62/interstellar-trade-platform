@@ -32,7 +32,7 @@ func envelopeTradeID(env *domain.Envelope) string {
 
 // importEnvelope applies one verified envelope to target's own records.
 // applied=false means the trade had already passed this step and nothing was
-// changed. A holdError also means that nothing was changed.
+// changed, and messages about keys have no trade. A holdError also means that nothing was changed.
 func importEnvelope(state *domain.AppState, sourceID string, target *domain.Colony, env *domain.Envelope) (trade *domain.Trade, applied bool, err error) {
 	switch env.Type {
 	case "offer":
@@ -49,6 +49,12 @@ func importEnvelope(state *domain.AppState, sourceID string, target *domain.Colo
 		return importCancel(state, sourceID, target, env)
 	case "refund":
 		return importRefund(state, sourceID, target, env)
+	case "key_change":
+		applied, err = importKeyChange(target, sourceID, env)
+		return nil, applied, err
+	case "key_confirmed":
+		applied, err = importKeyConfirmed(target, sourceID, env)
+		return nil, applied, err
 	default:
 		return nil, false, domain.BadRequest("unsupported envelope type")
 	}

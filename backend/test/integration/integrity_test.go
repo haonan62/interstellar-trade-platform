@@ -120,7 +120,7 @@ func TestIntegrityReportIsScoped(t *testing.T) {
 
 func (f *fixture) revoke(t *testing.T, colony, peer string) {
 	t.Helper()
-	if _, err := f.svc.RevokeTrust(f.admin, colony, service.TrustPeerRequest{PeerColonyID: peer}); err != nil {
+	if _, err := f.svc.RevokeTrust(f.admin, colony, service.RevokeTrustRequest{PeerColonyID: peer}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -128,12 +128,12 @@ func (f *fixture) revoke(t *testing.T, colony, peer string) {
 func TestRevokeTrustRules(t *testing.T) {
 	f := newFixture(t)
 	marsAdmin, _ := f.secondAdmin(t, f.mars, "marsadmin")
-	_, err := f.svc.RevokeTrust(marsAdmin, f.earth, service.TrustPeerRequest{PeerColonyID: f.mars})
+	_, err := f.svc.RevokeTrust(marsAdmin, f.earth, service.RevokeTrustRequest{PeerColonyID: f.mars})
 	wantStatus(t, err, http.StatusForbidden, "another colony's admin")
-	_, err = f.svc.RevokeTrust(f.admin, f.earth, service.TrustPeerRequest{PeerColonyID: f.earth})
+	_, err = f.svc.RevokeTrust(f.admin, f.earth, service.RevokeTrustRequest{PeerColonyID: f.earth})
 	wantStatus(t, err, http.StatusBadRequest, "self")
 	f.revoke(t, f.earth, f.mars)
-	_, err = f.svc.RevokeTrust(f.admin, f.earth, service.TrustPeerRequest{PeerColonyID: f.mars})
+	_, err = f.svc.RevokeTrust(f.admin, f.earth, service.RevokeTrustRequest{PeerColonyID: f.mars})
 	wantStatus(t, err, http.StatusConflict, "twice")
 	_, err = f.svc.CreateOffer(f.admin, service.CreateOfferRequest{SellerUserID: f.seller, BuyerUserID: f.buyer, Asset: "ore", Price: 1})
 	wantStatus(t, err, http.StatusConflict, "offer after revocation")

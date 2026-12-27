@@ -1,6 +1,6 @@
-# Making signatures mean something (design, partly implemented)
+# Making signatures mean something (design, implemented)
 
-Status: steps 1 to 3 are implemented; step 4 is open. The decisions at the end were made on 2026-12-27.
+Status: all four steps are implemented. The decisions at the end were made on 2026-12-27.
 
 ## Problem
 
@@ -10,7 +10,7 @@ Every message is signed, but the signatures prove less than they seem to:
 |---|---|
 | Signing keys were stored in plain text (fixed in step 1) | A leaked backup was enough to sign as any colony or user. |
 | The server creates and holds every user's key (until they add a device, step 3) | A user's signature only proves that the server signed. A super_admin can accept a trade as any buyer. |
-| A key can never be replaced | After a leak, a colony has to be abandoned. |
+| A key could never be replaced (fixed in step 4) | After a leak, a colony had to be abandoned. |
 
 ## 1. Encrypted keys (done)
 
@@ -66,18 +66,40 @@ What it proves: a user's device approved exactly these terms. The limits:
 - A dishonest server operator could register a key for a user or serve altered web code. So it is evidence against outsiders and other users, not against the operator.
 - Do not go back to a version from before this step: it would sign for everyone again.
 
-## 4. Replacing a key (agreed)
+## 4. Replacing a colony's key (done)
 
-- User keys: covered by step 3 (register, revoke).
-- Colony keys: an administrator creates the next key. The colony announces it to its peers in a message signed with both keys, and an administrator of each peer confirms it. The old key stays valid for messages created before the change, so nothing in transit is lost.
-- After a leak the old key must not count as proof. The colony then sends its new card another way, and peers compare the fingerprint, as when trust was set up.
+User keys are covered by step 3 (register, revoke). For a colony there are two ways.
+
+**Routine replacement**: the old key is still secret.
+
+1. An administrator creates a new key (Colonies, "Signing key"). The colony queues an announcement (`key_change`) for every peer. It is signed with the old key, and the text in it (`itp/colony-key/v1`) with the new one.
+2. The colony keeps signing with the old key for each peer that has not confirmed, so trading continues.
+3. An administrator of the peer compares the fingerprint over another channel and confirms. The peer now holds the new key and says so (`key_confirmed`). It still accepts the old key for bundles on their way, until the first message signed with the new key arrives.
+4. When the last peer has confirmed, the colony destroys the old private key.
+
+**The key may be stolen**: the old key is destroyed at once and not used to announce anything.
+
+1. An administrator creates a new key and marks the old one as stolen, then warns every peer.
+2. Until a peer acts, the thief can still pose as the colony there. The peer revokes the trust with "The peer's key was stolen"; from then on it accepts nothing signed with that key, not even for trades in progress.
+3. The peer trusts the colony's new card after comparing the fingerprint. Exporting again delivers everything that was refused in between.
+
+Details:
+
+- Messages are signed when they are exported, not when they are created, so nothing in the outbox or in stored bundles depends on an old key.
+- A second replacement has to wait for the first, or for "Stop using the old key", which leaves unconfirmed peers waiting for the new card.
+- A card made during a replacement has `confirm_key`: whoever trusts it reports back, like a peer that confirms the announcement.
+- If a peer reports a key that was never the colony's, the message is held with a warning: someone may have fooled that peer's administrator.
+- A peer that revoked its trust can still confirm a new key, so that trades in progress finish. The trust stays revoked.
+- Replacing and confirming need one administrator, also under dual control. Both are in the ledger and the audit log.
+
+Upgrading: a peer on an older version holds the announcement as "unsupported envelope type" and trading continues with the old key. After its upgrade, retry the held message. An older server also rejects a card with `confirm_key` that is sent to its API unchanged; remove that field there. Finish replacements before going back to an older version, which does not know the old key.
 
 ## Steps, one pull request each
 
 1. **Encrypted keys (done).**
 2. **Signed texts (done).** The server still signs, so users see no change.
 3. **Device keys (done).** Registration, signing in the browser, and the end of signing by the server for users who have a device key.
-4. **Colony key replacement.**
+4. **Colony key replacement (done).**
 
 ## Decisions (made 2026-12-27)
 

@@ -45,6 +45,15 @@ type TrustPeerRequest struct {
 	// PeerColonyID names a colony on this server. For any other, give its card.
 	PeerColonyID string             `json:"peer_colony_id"`
 	Card         *domain.ColonyCard `json:"card,omitempty"`
+	// ReplaceKey: the peer is trusted already and this is its new key. The old one
+	// is refused from now on, unless the card asks for a confirmation.
+	ReplaceKey bool `json:"replace_key,omitempty"`
+}
+type RevokeTrustRequest struct {
+	PeerColonyID string `json:"peer_colony_id"`
+	// KeyStolen: accept nothing more that is signed with the peer's key, not even
+	// for trades in progress, until its new card is trusted.
+	KeyStolen bool `json:"key_stolen,omitempty"`
 }
 type CreateUserRequest struct {
 	Username    string   `json:"username"`
@@ -316,8 +325,23 @@ func newEnvelope(c *domain.Colony, typ, toColonyID string, payload any, createdA
 	return env, nil
 }
 
+// signAgain signs copies of messages with the key the peer knows now. It may have
+// changed since they were written.
+func signAgain(c *domain.Colony, messages []*domain.Envelope) ([]*domain.Envelope, error) {
+	out := make([]*domain.Envelope, 0, len(messages))
+	for _, m := range messages {
+		env := *m
+		var err error
+		if env.ColonySignature, err = SignEnvelope(c, &env); err != nil {
+			return nil, domain.InternalErr(err.Error())
+		}
+		out = append(out, &env)
+	}
+	return out, nil
+}
+
 func SignEnvelope(colony *domain.Colony, env *domain.Envelope) (string, error) {
-	return colony.Sign(domain.EnvelopeSignable{ID: env.ID, Type: env.Type, FromColonyID: env.FromColonyID, ToColonyID: env.ToColonyID, Payload: env.Payload, CreatedAt: env.CreatedAt})
+	return colony.SignFor(env.ToColonyID, domain.EnvelopeSignable{ID: env.ID, Type: env.Type, FromColonyID: env.FromColonyID, ToColonyID: env.ToColonyID, Payload: env.Payload, CreatedAt: env.CreatedAt})
 }
 func verifyEnvelope(publicKey string, env *domain.Envelope) error {
 	return domain.VerifyWithPublicKey(publicKey, domain.EnvelopeSignable{ID: env.ID, Type: env.Type, FromColonyID: env.FromColonyID, ToColonyID: env.ToColonyID, Payload: env.Payload, CreatedAt: env.CreatedAt}, env.ColonySignature)

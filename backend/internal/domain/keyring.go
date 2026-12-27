@@ -129,11 +129,6 @@ func (c *Colony) KeyOwner() string { return "colony/" + c.ID }
 // KeyOwner names the owner that a sealed key is bound to.
 func (u *User) KeyOwner() string { return "user/" + u.ID }
 
-// Sign signs for the colony.
-func (c *Colony) Sign(signable any) (string, error) {
-	return signAs(c.KeyOwner(), c.PrivateKey, signable)
-}
-
 func signAs(owner, stored string, signable any) (string, error) {
 	payload, err := json.Marshal(signable)
 	if err != nil {

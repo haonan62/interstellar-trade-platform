@@ -1,5 +1,12 @@
 // A colony card introduces a colony to an administrator on another server.
-export const cardOf = (c) => ({ id: c.id, name: c.name, public_key: c.public_key, fingerprint: c.fingerprint })
+// confirm_key asks the reader's colony to report back, while a key is replaced.
+export const cardOf = (c) => ({
+  id: c.id,
+  name: c.name,
+  public_key: c.public_key,
+  fingerprint: c.fingerprint,
+  ...(c.confirm_key === true && { confirm_key: true }),
+})
 
 // parseCard returns { card } or { error }. The server checks that the
 // fingerprint matches the key; only a person can check that it is genuine.

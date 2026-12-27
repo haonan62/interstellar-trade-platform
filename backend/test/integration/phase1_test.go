@@ -99,7 +99,7 @@ func propertyWalk(t *testing.T, setup func(*testing.T) *fixture) {
 		if testing.Short() || usingPG() {
 			return
 		}
-		for _, st := range []string{"offered/received", "offered/accepted", "expired/accepted", "withdrawn/accepted", "withdrawn/withdrawn", "expired/expired", "credited/accepted", "credited/settled", "refund_decided/accepted", "refund_decided/refunded", "force refund, then settled", "force refund, then refunded"} {
+		for _, st := range []string{"offered/received", "offered/accepted", "expired/accepted", "withdrawn/accepted", "withdrawn/withdrawn", "expired/expired", "credited/accepted", "credited/settled", "refund_decided/accepted", "refund_decided/refunded", "force refund, then settled", "force refund, then refunded", "key confirmed"} {
 			if covered[st] == 0 {
 				t.Errorf("property walk never reached %q; strengthen the walk", st)
 			}
@@ -111,7 +111,6 @@ func propertyWalk(t *testing.T, setup func(*testing.T) *fixture) {
 			advance := useClock(t)
 			f := setup(t)
 			mars := f.at(f.mars)
-			cards := map[string]domain.ColonyCard{f.earth: f.card(t, f.earth), f.mars: mars.card(t, f.mars)}
 			marsAdmin, _ := mars.secondAdmin(t, f.mars, "marsadmin")
 			rng := rand.New(rand.NewSource(seed))
 			var trades []string
@@ -189,7 +188,7 @@ func propertyWalk(t *testing.T, setup func(*testing.T) *fixture) {
 			}
 			for step := 0; step < 250; step++ {
 				var what string
-				switch rng.Intn(11) {
+				switch rng.Intn(12) {
 				case 0:
 					what = "offer"
 					ttl := []int64{0, 60, 3600}[rng.Intn(3)]
@@ -252,11 +251,28 @@ func propertyWalk(t *testing.T, setup func(*testing.T) *fixture) {
 				case 10:
 					what = "trust"
 					r := routes[rng.Intn(2)]
-					srv, card := f.at(r[0]), cards[r[1]]
+					srv, card := f.at(r[0]), f.at(r[1]).card(t, r[1])
 					if rng.Intn(4) == 0 {
-						_, _ = srv.svc.RevokeTrust(srv.admin, r[0], service.TrustPeerRequest{PeerColonyID: r[1]})
+						_, _ = srv.svc.RevokeTrust(srv.admin, r[0], service.RevokeTrustRequest{PeerColonyID: r[1]})
 					} else {
-						_, _ = srv.svc.TrustPeer(srv.admin, r[0], service.TrustPeerRequest{Card: &card})
+						_, _ = srv.svc.TrustPeer(srv.admin, r[0], service.TrustPeerRequest{Card: &card, ReplaceKey: true})
+					}
+				case 11:
+					what = "keys"
+					r := routes[rng.Intn(2)]
+					srv := f.at(r[0])
+					switch rng.Intn(6) {
+					case 0, 1:
+						_, _ = srv.svc.ReplaceColonyKey(srv.admin, r[0], service.ReplaceKeyRequest{Compromised: rng.Intn(4) == 0})
+					case 2:
+						_, _ = srv.svc.RetireColonyKey(srv.admin, r[0])
+					default:
+						for _, c := range srv.view(t, r[0]).AnnouncedKeys {
+							if _, err := srv.svc.ConfirmPeerKey(srv.admin, r[0], service.ConfirmPeerKeyRequest{PeerColonyID: c.ID, Fingerprint: c.Fingerprint}); err != nil {
+								t.Fatal(err)
+							}
+							covered["key confirmed"]++
+						}
 					}
 				case 9:
 					what = "force-refund"
@@ -274,8 +290,8 @@ func propertyWalk(t *testing.T, setup func(*testing.T) *fixture) {
 			// Whatever was lost: once trust and bundles flow again, exporting
 			// alone must confirm every message and resolve every payment.
 			for _, r := range routes {
-				srv, card := f.at(r[0]), cards[r[1]]
-				if _, err := srv.svc.TrustPeer(srv.admin, r[0], service.TrustPeerRequest{Card: &card}); err != nil {
+				srv, card := f.at(r[0]), f.at(r[1]).card(t, r[1])
+				if _, err := srv.svc.TrustPeer(srv.admin, r[0], service.TrustPeerRequest{Card: &card, ReplaceKey: true}); err != nil {
 					t.Fatal(err)
 				}
 			}

@@ -16,6 +16,9 @@ type ColonyCard struct {
 	Name        string `json:"name"`
 	PublicKey   string `json:"public_key"`
 	Fingerprint string `json:"fingerprint"`
+	// ConfirmKey asks whoever trusts this card to say so. The colony has replaced
+	// its key and signs with the old one for peers it has not heard from.
+	ConfirmKey bool `json:"confirm_key,omitempty"`
 }
 
 // Fingerprint is a short form of a colony's ID and key for people to compare

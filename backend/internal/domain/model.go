@@ -79,6 +79,11 @@ type Colony struct {
 	MintedTotal        int64 `json:"minted_total,omitempty"`
 	MintCap            int64 `json:"mint_cap,omitempty"`
 	RequireDualControl bool  `json:"require_dual_control,omitempty"`
+
+	// Replacing keys: this colony's own, and those of its peers.
+	PreviousKey *PreviousKey         `json:"previous_key,omitempty"`
+	FormerKeys  []FormerKey          `json:"former_keys,omitempty"`
+	PeerKeys    map[string]*PeerKeys `json:"peer_keys,omitempty"`
 }
 
 type Account struct {
@@ -447,6 +452,12 @@ type ColonyView struct {
 	MintCap            int64             `json:"mint_cap"`
 	MintedTotal        int64             `json:"minted_total"`
 	RequireDualControl bool              `json:"require_dual_control"`
+	// ConfirmKey belongs to the card, see ColonyCard.
+	ConfirmKey bool `json:"confirm_key,omitempty"`
+	// OldKeyPeers have not confirmed this colony's new key.
+	OldKeyPeers []string `json:"old_key_peers,omitempty"`
+	// AnnouncedKeys are the cards of peers whose new key waits for confirmation.
+	AnnouncedKeys []ColonyCard `json:"announced_keys,omitempty"`
 }
 
 type AccountView struct {

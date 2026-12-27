@@ -7,6 +7,9 @@ describe('colony cards', () => {
   it('reads a card and drops unknown fields', () => {
     expect(parseCard(JSON.stringify({ ...card, extra: 1 }))).toEqual({ card })
   })
+  it('keeps the request to confirm a replaced key', () => {
+    expect(parseCard(JSON.stringify({ ...card, confirm_key: true }))).toEqual({ card: { ...card, confirm_key: true } })
+  })
   it('rejects incomplete input', () => {
     expect(parseCard('')).toEqual({})
     for (const bad of ['{"id":', 'null', '[]', JSON.stringify({ ...card, fingerprint: '' })]) expect(parseCard(bad).error).toBeTruthy()
