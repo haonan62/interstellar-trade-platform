@@ -124,7 +124,13 @@ func (f *fixture) status(t *testing.T, tradeID string) string {
 func (f *fixture) snapshot(t *testing.T) string {
 	t.Helper()
 	v, err := storage.StoreRead(f.svc.Store(), func(s *domain.AppState) (string, error) {
-		b, err := json.Marshal(s)
+		cp := *s
+		if usingPG() {
+			// PostgreSQL does not store Meta: every load fills in the current
+			// second, so two snapshots of the same data could differ.
+			cp.Meta = domain.Meta{}
+		}
+		b, err := json.Marshal(&cp)
 		return string(b), err
 	})
 	if err != nil {

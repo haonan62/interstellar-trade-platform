@@ -4,6 +4,7 @@ import { GridActionsCellItem } from '@mui/x-data-grid'
 import AddOutlined from '@mui/icons-material/AddOutlined'
 import PublicOutlined from '@mui/icons-material/PublicOutlined'
 import HandshakeOutlined from '@mui/icons-material/HandshakeOutlined'
+import LinkOffOutlined from '@mui/icons-material/LinkOffOutlined'
 import TuneOutlined from '@mui/icons-material/TuneOutlined'
 import { useColonies } from '../../api/queries'
 import { useSession } from '../../auth/SessionProvider'
@@ -14,7 +15,7 @@ import Mono from '../../components/Mono'
 import { SoftChip } from '../../components/Chips'
 import { QueryError } from '../../components/QueryState'
 import { formatAmount, formatDateTime } from '../../lib/format'
-import { CreateColonyDialog, PolicyDialog, TrustPeerDialog } from './ColonyDialogs'
+import { CreateColonyDialog, PolicyDialog, RevokeTrustDialog, TrustPeerDialog } from './ColonyDialogs'
 
 function MintUsage({ colony }) {
   const cap = colony.mint_cap || 0
@@ -37,6 +38,7 @@ export default function ColoniesPage() {
   const colonies = useColonies()
   const [creating, setCreating] = useState(false)
   const [trusting, setTrusting] = useState(null)
+  const [revoking, setRevoking] = useState(null)
   const [editingPolicy, setEditingPolicy] = useState(null)
   const byId = Object.fromEntries((colonies.data ?? []).map((c) => [c.id, c]))
 
@@ -91,6 +93,9 @@ export default function ColoniesPage() {
           canManageColony(user, row.id) && (
             <GridActionsCellItem key="t" icon={<HandshakeOutlined />} label="Trust a peer colony" onClick={() => setTrusting(row)} showInMenu />
           ),
+          canManageColony(user, row.id) && Object.keys(row.trusted_colonies ?? {}).some((p) => p !== row.id) && (
+            <GridActionsCellItem key="r" icon={<LinkOffOutlined />} label="Revoke trust" onClick={() => setRevoking(row)} showInMenu />
+          ),
           isSuperAdmin(user) && (
             <GridActionsCellItem key="p" icon={<TuneOutlined />} label="Supply policy" onClick={() => setEditingPolicy(row)} showInMenu />
           ),
@@ -128,6 +133,7 @@ export default function ColoniesPage() {
       </Card>
       {creating && <CreateColonyDialog open onClose={() => setCreating(false)} />}
       {trusting && <TrustPeerDialog colony={trusting} onClose={() => setTrusting(null)} />}
+      {revoking && <RevokeTrustDialog colony={revoking} onClose={() => setRevoking(null)} />}
       {editingPolicy && <PolicyDialog colony={editingPolicy} onClose={() => setEditingPolicy(null)} />}
     </>
   )

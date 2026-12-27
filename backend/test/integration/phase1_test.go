@@ -164,7 +164,7 @@ func TestPropertyLedgerConservation(t *testing.T) {
 			pick := func() string { return trades[rng.Intn(len(trades))] }
 			for step := 0; step < 250; step++ {
 				var what string
-				switch rng.Intn(10) {
+				switch rng.Intn(11) {
 				case 0:
 					what = "offer"
 					ttl := []int64{0, 60, 3600}[rng.Intn(3)]
@@ -214,6 +214,15 @@ func TestPropertyLedgerConservation(t *testing.T) {
 					}
 					advance(d)
 					_, _ = f.svc.SweepExpired()
+				case 10:
+					what = "trust"
+					r := routes[rng.Intn(2)]
+					req := service.TrustPeerRequest{PeerColonyID: r[1]}
+					if rng.Intn(4) == 0 {
+						_, _ = f.svc.RevokeTrust(f.admin, r[0], req)
+					} else {
+						_, _ = f.svc.TrustPeer(f.admin, r[0], req)
+					}
 				case 9:
 					what = "force-refund"
 					if len(trades) > 0 && rng.Intn(3) == 0 {
@@ -225,6 +234,9 @@ func TestPropertyLedgerConservation(t *testing.T) {
 					}
 				}
 				check(step, what)
+			}
+			if r := f.integrity(t); !r.OK {
+				t.Fatalf("seed %d: integrity check failed: %v", seed, r.Err())
 			}
 		})
 	}

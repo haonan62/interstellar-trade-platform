@@ -13,6 +13,7 @@ export const keys = {
   trades: ['trades'],
   approvals: ['approvals'],
   ledger: (colonyId) => ['ledger', colonyId],
+  integrity: ['integrity'],
   bundles: (colonyId) => ['bundles', colonyId],
 }
 
@@ -26,6 +27,8 @@ export const useApprovals = (enabled = true) =>
 export const useLedger = (colonyId) =>
   useQuery({ queryKey: keys.ledger(colonyId), queryFn: () => api.ledger(colonyId), select: asArray, enabled: !!colonyId })
 
+// 404 until the server has finished its first check.
+export const useIntegrity = () => useQuery({ queryKey: keys.integrity, queryFn: api.integrity, retry: false })
 export const useExportedBundles = (colonyId) =>
   useQuery({ queryKey: keys.bundles(colonyId), queryFn: () => api.exportedBundles(colonyId), select: asArray, enabled: !!colonyId })
 

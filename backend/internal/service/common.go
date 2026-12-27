@@ -8,13 +8,17 @@ import (
 	"encoding/json"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"interstellar-trade-platform/backend/internal/domain"
 	"interstellar-trade-platform/backend/internal/storage"
 )
 
-type Service struct{ store *storage.Store }
+type Service struct {
+	store         *storage.Store
+	lastIntegrity atomic.Pointer[domain.IntegrityReport]
+}
 
 func NewService(store *storage.Store) *Service { return &Service{store: store} }
 
@@ -76,12 +80,14 @@ type ImportBundleRequest struct {
 	Bundle   domain.Bundle `json:"bundle"`
 }
 type ImportBundleResult struct {
-	BundleID          string             `json:"bundle_id"`
-	ImportedCount     int                `json:"imported_count"`
-	SkippedDuplicates int                `json:"skipped_duplicates"`
-	GeneratedOutbox   int                `json:"generated_outbox"`
-	ProcessedTypes    []string           `json:"processed_types"`
-	Trades            []domain.TradeView `json:"trades"`
+	BundleID          string `json:"bundle_id"`
+	ImportedCount     int    `json:"imported_count"`
+	SkippedDuplicates int    `json:"skipped_duplicates"`
+	// RefusedOffers counts offers from a peer whose trust was revoked.
+	RefusedOffers   int                `json:"refused_offers"`
+	GeneratedOutbox int                `json:"generated_outbox"`
+	ProcessedTypes  []string           `json:"processed_types"`
+	Trades          []domain.TradeView `json:"trades"`
 }
 
 func NormalizeUsername(username string) string { return strings.ToLower(strings.TrimSpace(username)) }
@@ -100,12 +106,15 @@ func canRelay(actor *domain.User, colonyID string) bool {
 	return actor != nil && (domain.HasRole(actor, "super_admin") || (actor.ColonyID == colonyID && (domain.HasRole(actor, "colony_admin") || domain.HasRole(actor, "relay_operator"))))
 }
 
+// trusts reports whether c currently trusts peer's key.
+func trusts(c, peer *domain.Colony) bool { return c.TrustedColonies[peer.ID] == peer.PublicKey }
+
 // requireMutualTrust fails unless both colonies trust each other's current key.
 // Money must not move otherwise: imports are refused without trust, so a
 // debited buyer could be neither settled nor refunded.
 func requireMutualTrust(a, b *domain.Colony) error {
 	for _, p := range [][2]*domain.Colony{{a, b}, {b, a}} {
-		if p[0].TrustedColonies[p[1].ID] != p[1].PublicKey {
+		if !trusts(p[0], p[1]) {
 			return domain.Conflict(p[0].Name + " does not trust " + p[1].Name + "; both colonies must trust each other before they can trade")
 		}
 	}
