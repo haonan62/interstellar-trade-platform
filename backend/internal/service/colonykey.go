@@ -38,7 +38,16 @@ func (s *Service) ReplaceColonyKey(token, colonyID string, req ReplaceKeyRequest
 		if err := appendLedger(c, "colony_key_replaced", actor.ID, map[string]any{"old_fingerprint": domain.Fingerprint(c.ID, old.PublicKey), "new_fingerprint": domain.Fingerprint(c.ID, pub), "compromised": req.Compromised}); err != nil {
 			return domain.ColonyView{}, domain.InternalErr(err.Error())
 		}
-		if req.Compromised || len(old.Peers) == 0 {
+		if req.Compromised {
+			missKey(c, old.Peers)
+			dropPreviousKey(c)
+			return toColonyView(c), nil
+		}
+		for id := range c.MissedKey { // they may not know the key replaced now either
+			delete(old.Peers, id)
+			c.MissedKey[id] = domain.NowUTC()
+		}
+		if len(old.Peers) == 0 {
 			dropPreviousKey(c)
 			return toColonyView(c), nil
 		}
@@ -81,6 +90,17 @@ func dropPreviousKey(c *domain.Colony) {
 	c.Outbox = slices.DeleteFunc(c.Outbox, func(e *domain.Envelope) bool { return e.Type == "key_change" })
 }
 
+// missKey notes that the key which these peers know is about to be destroyed.
+func missKey(c *domain.Colony, peers map[string]bool) {
+	if c.MissedKey == nil {
+		c.MissedKey = map[string]string{}
+	}
+	now := domain.NowUTC()
+	for id := range peers {
+		c.MissedKey[id] = now
+	}
+}
+
 // RetireColonyKey stops using the old key at once. Peers that have not confirmed
 // the new one refuse this colony's messages until they add its new card.
 func (s *Service) RetireColonyKey(token, colonyID string) (domain.ColonyView, error) {
@@ -92,6 +112,7 @@ func (s *Service) RetireColonyKey(token, colonyID string) (domain.ColonyView, er
 			return domain.ColonyView{}, domain.Conflict("this colony has no old key in use")
 		}
 		waiting := slices.Sorted(maps.Keys(c.PreviousKey.Peers))
+		missKey(c, c.PreviousKey.Peers)
 		dropPreviousKey(c)
 		if err := appendLedger(c, "colony_key_retired", actor.ID, map[string]any{"unconfirmed_peers": waiting}); err != nil {
 			return domain.ColonyView{}, domain.InternalErr(err.Error())
@@ -195,6 +216,9 @@ func importKeyConfirmed(c *domain.Colony, sourceID string, env *domain.Envelope)
 	}
 	if !c.EverHadKey(p.PublicKey) {
 		return false, hold("the peer took over a key that was never this colony's (fingerprint " + domain.Fingerprint(c.ID, p.PublicKey) + "); someone may be posing as this colony, so warn the peer")
+	}
+	if p.PublicKey == c.PublicKey {
+		delete(c.MissedKey, sourceID)
 	}
 	if p.PublicKey != c.PublicKey || c.PreviousKey == nil || !c.PreviousKey.Peers[sourceID] {
 		return false, nil

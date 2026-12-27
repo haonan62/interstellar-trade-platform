@@ -79,6 +79,10 @@ func applyReceipt(state *domain.AppState, c *domain.Colony, peerID string, keys 
 		if e.Type == "offer_withdrawn" {
 			withdrawn[envelopeTradeID(e)] = true
 		}
+		// Created after the last replacement, so it was signed with the current key.
+		if at := c.MissedKey[peerID]; at != "" && e.CreatedAt > at {
+			delete(c.MissedKey, peerID)
+		}
 		done = append(done, e)
 		return true
 	})

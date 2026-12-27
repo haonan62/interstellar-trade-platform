@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"interstellar-trade-platform/backend/internal/domain"
 	"interstellar-trade-platform/backend/internal/service"
@@ -360,5 +361,179 @@ func TestOldColonyKeyIsEncryptedToo(t *testing.T) {
 			t.Error("the old key is stored in plain text")
 		}
 	})
+	f.completeTrade(t, 10)
+}
+
+// trustCard lets a colony trust the other's current card.
+func (f *fixture) trustCard(t *testing.T, colony, peer string) {
+	t.Helper()
+	srv, card := f.at(colony), f.at(peer).card(t, peer)
+	if _, err := srv.svc.TrustPeer(srv.admin, colony, service.TrustPeerRequest{Card: &card, ReplaceKey: true}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f *fixture) revokePeer(t *testing.T, colony, peer string, stolen bool) {
+	t.Helper()
+	srv := f.at(colony)
+	if _, err := srv.svc.RevokeTrust(srv.admin, colony, service.RevokeTrustRequest{PeerColonyID: peer, KeyStolen: stolen}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Both sign with their old keys until they hear from each other. Revoking trust
+// meanwhile must not make each refuse what the other signs, whether or not the
+// trust comes back.
+func TestRevokingTrustDuringAKeyChangeLocksNobodyOut(t *testing.T) {
+	for name, again := range map[string]bool{"trusted again": true, "still revoked": false} {
+		t.Run(name, func(t *testing.T) {
+			f := newTwoServers(t)
+			tr := f.acceptedTrade(t, 100)
+			f.deliver(t, f.mars, f.earth) // credited; the settlement waits
+			routes := [][2]string{{f.earth, f.mars}, {f.mars, f.earth}}
+			for _, r := range routes {
+				f.replaceKey(t, r[0], false)
+			}
+			for _, r := range routes {
+				f.trustCard(t, r[0], r[1])
+			}
+			for _, r := range routes {
+				f.revokePeer(t, r[0], r[1], false)
+				if again {
+					f.trustCard(t, r[0], r[1])
+				}
+			}
+			for range 3 {
+				for _, r := range routes {
+					f.deliver(t, r[0], r[1])
+				}
+			}
+			f.wantNothingOpen(t)
+			f.wantOutcome(t, tr.ID, "credited/settled", 100, 900)
+			for _, r := range routes {
+				if f.at(r[0]).view(t, r[0]).ConfirmKey {
+					t.Error("an old key is still in use")
+				}
+			}
+		})
+	}
+}
+
+// An announcement is confirmed to the sender and not sent again, so revoking
+// trust must not lose it.
+func TestRevokingTrustKeepsAnAnnouncedKey(t *testing.T) {
+	f := newTwoServers(t)
+	f.replaceKey(t, f.earth, false)
+	f.deliver(t, f.earth, f.mars)
+	f.deliver(t, f.mars, f.earth)
+	f.revokePeer(t, f.mars, f.earth, false)
+	f.confirmKey(t, f.mars, f.earth)
+	f.deliver(t, f.mars, f.earth)
+	if f.view(t, f.earth).ConfirmKey {
+		t.Fatal("the old key is still in use")
+	}
+}
+
+// After "the key was stolen" nothing brings the old key back: not a new card, not
+// a card that says the colony still signs with it, and not another revocation.
+func TestStolenKeyStaysUselessThroughRevocations(t *testing.T) {
+	for name, changedBefore := range map[string]bool{"stolen, then changed": false, "changed, then stolen": true} {
+		t.Run(name, func(t *testing.T) {
+			f := newTwoServers(t)
+			f.offer(t, 100)
+			old := f.export(t, f.earth, f.mars) // whatever the thief signs looks like this
+			if changedBefore {
+				f.replaceKey(t, f.earth, false)
+				f.trustCard(t, f.mars, f.earth) // now both keys are accepted
+			}
+			f.revokePeer(t, f.mars, f.earth, true)
+			if !changedBefore {
+				f.replaceKey(t, f.earth, false)
+			}
+			refused := func(when string) {
+				t.Helper()
+				if _, err := f.importInto(f.mars, old); err == nil {
+					t.Fatalf("%s: the stolen key is accepted", when)
+				}
+			}
+			refused("revoked")
+			f.trustCard(t, f.mars, f.earth)
+			refused("new card")
+			f.revokePeer(t, f.mars, f.earth, false)
+			refused("revoked again")
+			f.trustCard(t, f.mars, f.earth)
+			refused("trusted again")
+		})
+	}
+}
+
+// Both destroy a key before the other confirmed the next one, and replace that
+// one too. Each may sign with a key in between that the other never saw; the
+// cards must be enough to go on.
+func TestCardsAreEnoughAfterAMissedKey(t *testing.T) {
+	for name, compromised := range map[string]bool{"old key retired": false, "old key compromised": true} {
+		t.Run(name, func(t *testing.T) {
+			advance := useClock(t)
+			f := newTwoServers(t)
+			tr := f.acceptedTrade(t, 100)
+			routes := [][2]string{{f.earth, f.mars}, {f.mars, f.earth}}
+			twice := func() {
+				for _, r := range routes {
+					f.replaceKey(t, r[0], compromised)
+					if srv := f.at(r[0]); !compromised {
+						if _, err := srv.svc.RetireColonyKey(srv.admin, r[0]); err != nil {
+							t.Fatal(err)
+						}
+					}
+					f.replaceKey(t, r[0], false)
+				}
+				for _, r := range routes {
+					f.trustCard(t, r[0], r[1])
+				}
+			}
+			twice()
+			for range 3 {
+				for _, r := range routes {
+					f.deliver(t, r[0], r[1])
+				}
+			}
+			f.wantNothingOpen(t)
+			f.wantOutcome(t, tr.ID, "credited/settled", 100, 900)
+
+			// Both are up to date, so the next change needs no card.
+			advance(time.Minute)
+			f.replaceKey(t, f.earth, false)
+			f.deliver(t, f.earth, f.mars)
+			f.confirmKey(t, f.mars, f.earth)
+			f.deliver(t, f.mars, f.earth)
+			if f.view(t, f.earth).ConfirmKey {
+				t.Fatal("the change is not finished")
+			}
+			twice()
+			for _, r := range routes {
+				f.deliver(t, r[0], r[1])
+			}
+		})
+	}
+}
+
+// A peer that says nothing about the key itself, but confirms a message signed
+// with it, takes part in the next change as usual.
+func TestAConfirmedMessageShowsThatThePeerHasTheKey(t *testing.T) {
+	advance := useClock(t)
+	f := newTwoServers(t)
+	f.replaceKey(t, f.earth, true)
+	f.revokePeer(t, f.mars, f.earth, true)
+	f.trustCard(t, f.mars, f.earth) // like a new peer: no confirmation
+	advance(time.Minute)
+	f.offer(t, 10)
+	f.deliver(t, f.earth, f.mars)
+	f.deliver(t, f.mars, f.earth)
+	if v := f.replaceKey(t, f.earth, false); len(v.OldKeyPeers) != 1 {
+		t.Fatalf("no announcement: %+v", v.OldKeyPeers)
+	}
+	f.deliver(t, f.earth, f.mars)
+	f.confirmKey(t, f.mars, f.earth)
+	f.deliver(t, f.mars, f.earth)
 	f.completeTrade(t, 10)
 }

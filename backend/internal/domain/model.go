@@ -81,9 +81,13 @@ type Colony struct {
 	RequireDualControl bool  `json:"require_dual_control,omitempty"`
 
 	// Replacing keys: this colony's own, and those of its peers.
-	PreviousKey *PreviousKey         `json:"previous_key,omitempty"`
-	FormerKeys  []FormerKey          `json:"former_keys,omitempty"`
-	PeerKeys    map[string]*PeerKeys `json:"peer_keys,omitempty"`
+	PreviousKey *PreviousKey `json:"previous_key,omitempty"`
+	// MissedKey names peers that may not have taken over the current key before
+	// the one they knew was destroyed, and since when. Until they show that they
+	// have, a key replaced later is not used for them: they may never have seen it.
+	MissedKey  map[string]string    `json:"missed_key,omitempty"`
+	FormerKeys []FormerKey          `json:"former_keys,omitempty"`
+	PeerKeys   map[string]*PeerKeys `json:"peer_keys,omitempty"`
 }
 
 type Account struct {

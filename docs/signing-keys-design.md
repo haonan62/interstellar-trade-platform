@@ -87,6 +87,8 @@ Details:
 
 - Messages are signed when they are exported, not when they are created, so nothing in the outbox or in stored bundles depends on an old key.
 - A second replacement has to wait for the first, or for "Stop using the old key", which leaves unconfirmed peers waiting for the new card.
+- A colony signs with an old key only for peers that can know it. If a key was destroyed before a peer confirmed the next one, and that one is replaced as well, the peer is not sent an announcement: it needs the new card, which then always works. The colony counts the peer as up to date again once it confirms the current key or a message signed with it.
+- Revoking trust does not interrupt a peer's key change, except with "The peer's key was stolen", which forgets every key of that peer.
 - A card made during a replacement has `confirm_key`: whoever trusts it reports back, like a peer that confirms the announcement.
 - If a peer reports a key that was never the colony's, the message is held with a warning: someone may have fooled that peer's administrator.
 - A peer that revoked its trust can still confirm a new key, so that trades in progress finish. The trust stays revoked.
