@@ -1,7 +1,6 @@
 package service
 
 import (
-	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -229,6 +228,9 @@ func (s *Service) AcceptTrade(token, tradeID string) (domain.TradeView, error) {
 	})
 }
 
+// ExportBundle bundles everything the destination has not confirmed yet, together
+// with a receipt for what arrived from it. The bundle is not stored: if it is
+// lost, the next export carries the same messages again.
 func (s *Service) ExportBundle(token string, req ExportBundleRequest) (ExportBundleResult, error) {
 	if req.ColonyID == "" || req.ToColonyID == "" {
 		return ExportBundleResult{}, domain.BadRequest("colony_id and to_colony_id are required")
@@ -240,31 +242,16 @@ func (s *Service) ExportBundle(token string, req ExportBundleRequest) (ExportBun
 		if key, _ := peerKey(colony, req.ToColonyID); key == "" && !slices.ContainsFunc(colony.Outbox, func(e *domain.Envelope) bool { return e.ToColonyID == req.ToColonyID }) {
 			return ExportBundleResult{}, domain.NotFound("this colony has never trusted the destination colony")
 		}
-		messages, remaining := []*domain.Envelope{}, []*domain.Envelope{}
-		size, left := 0, 0
-		for _, env := range colony.Outbox {
-			if env.ToColonyID != req.ToColonyID {
-				remaining = append(remaining, env)
-				continue
-			}
-			n := len(domain.MustJSON(env))
-			// Once one message does not fit, later ones wait too: order matters.
-			// A first message is always taken so the queue cannot stall.
-			if left > 0 || (len(messages) > 0 && size+n > MaxBundleBytes) {
-				remaining = append(remaining, env)
-				left++
-				continue
-			}
-			messages = append(messages, env)
-			size += n
+		messages, left := nextMessages(colony, req.ToColonyID)
+		receipt, err := newReceipt(colony, req.ToColonyID)
+		if err != nil {
+			return ExportBundleResult{}, err
 		}
-		colony.Outbox = remaining
 		bundleID, err := domain.NewID("bdl")
 		if err != nil {
 			return ExportBundleResult{}, domain.InternalErr(err.Error())
 		}
-		bundle := domain.Bundle{ID: bundleID, FromColonyID: req.ColonyID, ToColonyID: req.ToColonyID, ExportedAt: domain.NowUTC(), Messages: messages}
-		state.Bundles[bundle.ID] = &bundle
+		bundle := domain.Bundle{ID: bundleID, FromColonyID: req.ColonyID, ToColonyID: req.ToColonyID, ExportedAt: domain.NowUTC(), Messages: messages, Receipt: receipt}
 		if err := appendLedger(colony, "bundle_exported", actor.ID, map[string]any{"bundle_id": bundle.ID, "to_colony_id": req.ToColonyID, "message_count": len(messages), "remaining": left}); err != nil {
 			return ExportBundleResult{}, domain.InternalErr(err.Error())
 		}
@@ -272,7 +259,9 @@ func (s *Service) ExportBundle(token string, req ExportBundleRequest) (ExportBun
 	})
 }
 
-// ListExportedBundles lists a colony's recent non-empty exports, newest first.
+// ListExportedBundles lists stored bundles, newest first: messages the peer has
+// confirmed, and exports from before confirmed delivery. Neither is sent again by
+// itself, so a peer that lost them needs the download.
 func (s *Service) ListExportedBundles(token, colonyID string) ([]domain.BundleSummary, error) {
 	if colonyID == "" {
 		return nil, domain.BadRequest("colony_id is required")
@@ -301,8 +290,7 @@ func (s *Service) ListExportedBundles(token, colonyID string) ([]domain.BundleSu
 	})
 }
 
-// GetExportedBundle returns an earlier export again, for when the file was lost
-// in transit. Delivering a bundle twice is safe: imports are idempotent.
+// GetExportedBundle returns a stored bundle, see ListExportedBundles. Delivering a bundle twice is safe: imports are idempotent.
 func (s *Service) GetExportedBundle(token, bundleID string) (domain.Bundle, error) {
 	return storage.StoreReadScoped(s.store, storage.Scope{Tokens: []string{token}, Bundles: []string{bundleID}}, func(state *domain.AppState) (domain.Bundle, error) {
 		actor, err := actorFromToken(state, token)
@@ -339,6 +327,11 @@ func (s *Service) ImportBundle(token string, req ImportBundleRequest) (ImportBun
 			return ImportBundleResult{}, domain.Forbidden("target colony does not trust the source colony")
 		}
 		result := ImportBundleResult{BundleID: req.Bundle.ID, ProcessedTypes: []string{}, Trades: []domain.TradeView{}}
+		confirmed, err := applyReceipt(state, target, sourceID, sourceKey, req.Bundle.Receipt)
+		if err != nil {
+			return ImportBundleResult{}, err
+		}
+		result.Confirmed = confirmed
 		generatedBefore := len(target.Outbox)
 		touched := map[string]bool{}
 		for _, env := range req.Bundle.Messages {
@@ -349,6 +342,7 @@ func (s *Service) ImportBundle(token string, req ImportBundleRequest) (ImportBun
 				return ImportBundleResult{}, domain.BadRequest("bundle contains message with mismatched route")
 			}
 			if target.ProcessedEnvelopes[env.ID] {
+				confirmArrival(target, env) // the last receipt may have been lost
 				result.SkippedDuplicates++
 				continue
 			}
@@ -358,18 +352,19 @@ func (s *Service) ImportBundle(token string, req ImportBundleRequest) (ImportBun
 			if env.Type == "offer" && !trusted {
 				// Skipped, not failed: the rest of the bundle may carry refunds.
 				// Not marked as processed, so it can be imported if trust returns.
+				// Not confirmed either, so the peer keeps offering it.
 				result.RefusedOffers++
 				continue
 			}
 			tradeID := envelopeTradeID(env)
 			trade, applied, err := importEnvelope(state, sourceID, target, env)
-			var hold *holdError
-			if errors.As(err, &hold) {
+			if reason, ok := holdReason(err); ok {
+				confirmArrival(target, env)
 				if env.Type == "offer_withdrawn" && !trusted { // its offer was refused above
 					result.RefusedOffers++
 					continue
 				}
-				if err := holdMessage(target, env, tradeID, hold.reason); err != nil {
+				if err := holdMessage(target, env, tradeID, reason); err != nil {
 					return ImportBundleResult{}, err
 				}
 				target.ProcessedEnvelopes[env.ID] = true
@@ -380,6 +375,7 @@ func (s *Service) ImportBundle(token string, req ImportBundleRequest) (ImportBun
 				return ImportBundleResult{}, err
 			}
 			target.ProcessedEnvelopes[env.ID] = true
+			confirmArrival(target, env)
 			if !applied {
 				// Per-trade idempotency: this trade already passed this step
 				// (e.g. a re-wrapped replay under a new envelope ID).
@@ -401,9 +397,7 @@ func (s *Service) ImportBundle(token string, req ImportBundleRequest) (ImportBun
 			}
 		}
 		result.GeneratedOutbox = len(target.Outbox) - generatedBefore
-		// The bundle itself is not stored: its ID is chosen by the caller, and
-		// stored bundles are what the source colony re-downloads.
-		if err := appendLedger(target, "bundle_imported", actor.ID, map[string]any{"bundle_id": req.Bundle.ID, "from_colony_id": sourceID, "imported_count": result.ImportedCount, "skipped_duplicates": result.SkippedDuplicates, "refused_offers": result.RefusedOffers, "held": result.Held}); err != nil {
+		if err := appendLedger(target, "bundle_imported", actor.ID, map[string]any{"bundle_id": req.Bundle.ID, "from_colony_id": sourceID, "imported_count": result.ImportedCount, "skipped_duplicates": result.SkippedDuplicates, "refused_offers": result.RefusedOffers, "held": result.Held, "confirmed": result.Confirmed}); err != nil {
 			return ImportBundleResult{}, domain.InternalErr(err.Error())
 		}
 		return result, nil

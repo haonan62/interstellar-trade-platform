@@ -118,6 +118,10 @@ func requestCancel(actor *domain.User, colony *domain.Colony, trade *domain.Trad
 	if err != nil {
 		return err
 	}
+	// The request also proves the debit, so it replaces an acceptance that is not
+	// confirmed yet. If the acceptance did arrive, the seller colony has answered
+	// it and ignores the request; otherwise it decides a refund.
+	unqueue(colony, trade.ID, "acceptance", "cancel_request")
 	colony.Outbox = append(colony.Outbox, env)
 	trade.CancelEnvelopeID = env.ID
 	if err := appendLedger(colony, "trade_cancel_requested", actor.ID, map[string]any{"trade_id": trade.ID, "envelope_id": env.ID}); err != nil {
@@ -174,6 +178,7 @@ func (s *Service) sweepColony(colonyID string, tradeIDs []string, due func(*doma
 			if err := domain.AdvanceTrade(t, domain.StatusExpired); err != nil {
 				return 0, err
 			}
+			unqueue(colony, t.ID, "offer") // no use sending it any more
 			if err := appendLedger(colony, "trade_offer_expired", "", map[string]any{"trade_id": t.ID, "expires_at": t.ExpiresAt}); err != nil {
 				return 0, domain.InternalErr(err.Error())
 			}

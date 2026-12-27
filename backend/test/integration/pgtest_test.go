@@ -217,7 +217,7 @@ func TestPG_ImportedBundleCannotOverwriteAStoredBundle(t *testing.T) {
 	onlyOnPG(t)
 	f := newFixture(t)
 	f.offer(t, 100)
-	real := f.export(t, f.earth, f.mars) // stored at export time
+	real := f.storeExport(t, f.earth, f.mars)
 	forged := domain.Bundle{ID: real.ID, FromColonyID: f.earth, ToColonyID: f.mars, ExportedAt: domain.NowUTC()}
 	if _, err := f.importInto(f.mars, forged); err != nil {
 		t.Fatal(err)

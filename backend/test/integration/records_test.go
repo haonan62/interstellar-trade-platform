@@ -65,13 +65,13 @@ func TestUsersSeeOnlyTheirOwnColonysRecord(t *testing.T) {
 
 func TestWithdrawalOvertakingItsOfferIsHeldThenApplied(t *testing.T) {
 	f := newFixture(t)
-	tr := f.offer(t, 100)
-	offer := f.export(t, f.earth, f.mars)
-	f.withdraw(t, tr.ID)
-	withdrawal := f.export(t, f.earth, f.mars)
 	other := f.acceptedTrade(t, 50)
+	tr := f.offer(t, 100)
+	offer := onlyType(f.export(t, f.earth, f.mars), "offer")
+	f.withdraw(t, tr.ID)
+	withdrawal := onlyType(f.export(t, f.earth, f.mars), "offer_withdrawn")
 	f.deliver(t, f.mars, f.earth)
-	withdrawal.Messages = append(withdrawal.Messages, f.export(t, f.earth, f.mars).Messages...)
+	withdrawal.Messages = append(withdrawal.Messages, onlyType(f.export(t, f.earth, f.mars), "settlement").Messages...)
 
 	res, err := f.importInto(f.mars, withdrawal)
 	if err != nil || res.Held != 1 || res.ImportedCount != 1 {

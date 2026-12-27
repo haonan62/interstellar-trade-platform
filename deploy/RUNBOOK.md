@@ -225,8 +225,16 @@ Accounts lock for 15 minutes after 5 consecutive failed logins (password or MFA 
   `itp_integrity_last_check_timestamp_seconds` going stale. A failure is logged as
   `INTEGRITY CHECK FAILED` with the colony and entry; the server keeps running. Stop trading, keep a
   copy of the data, and compare it with the latest good backup. The latest report is at `GET /api/v1/integrity`.
-- Held messages: the Relay page (or `GET /api/v1/colonies/{id}/held`) lists messages that do not fit a
-  colony's records. Look for a lost bundle first: download it again at the source and import it, and
+- Delivery: every export carries all messages the other colony has not confirmed, so a lost bundle needs
+  only another export. The Relay page (or `GET /api/v1/colonies/{id}/delivery`) shows what is unconfirmed
+  and since when. Export regularly in **both** directions, also when a colony only has confirmations to send.
+- Upgrade to confirmed delivery: upgrade both colonies before they exchange bundles again; older versions
+  refuse the new bundles. Import bundles made before the upgrade as usual.
+- After restoring a colony from a backup: its peers must download the bundles stored since the backup
+  (Relay page, "Stored bundles") and import them there. Messages the restored colony sent after the
+  backup are not recovered; compare both colonies' trades before trading again.
+- Held messages: the Relay page (or `GET /api/v1/colonies/{id}/held`) lists messages that a
+  colony could not apply. Look for a lost bundle first: export again at the source and import that, and
   the held message is applied by itself. Retry it by hand after repairing records. Discard one only if
   both colonies agree that it is wrong; it is never applied afterwards.
 - Force refund: only for a payment whose seller colony will not answer. It mints new money against the

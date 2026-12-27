@@ -113,9 +113,10 @@ func TestMessagesWithoutKeysStillWork(t *testing.T) {
 	}
 }
 
-func TestBadKeysInMessagesAreRejected(t *testing.T) {
+// They are held, so that one of them cannot block the messages behind it.
+func TestBadKeysInMessagesAreNotApplied(t *testing.T) {
 	f := newFixture(t)
-	f.offer(t, 100)
+	tr := f.offer(t, 100)
 	env := f.export(t, f.earth, f.mars).Messages[0]
 	for name, edit := range map[string]func(map[string]any){
 		"another key":        func(m map[string]any) { m["seller_public_key"] = remoteCard('x').PublicKey },
@@ -123,7 +124,9 @@ func TestBadKeysInMessagesAreRejected(t *testing.T) {
 		"no user":            func(m map[string]any) { m["seller_user_id"] = "" },
 		"user of our colony": func(m map[string]any) { m["seller_user_id"] = f.buyer },
 	} {
-		_, err := f.importInto(f.mars, bundleOf(f.earth, f.mars, f.signedEnvelope(t, f.earth, f.mars, "offer", editPayload(t, env, edit))))
-		wantStatus(t, err, http.StatusBadRequest, name)
+		res, err := f.importInto(f.mars, bundleOf(f.earth, f.mars, f.signedEnvelope(t, f.earth, f.mars, "offer", editPayload(t, env, edit))))
+		if err != nil || res.Held != 1 || res.ImportedCount != 0 || f.status(t, tr.ID) != "offered/-" {
+			t.Errorf("%s: %+v %v, status %s", name, res, err, f.status(t, tr.ID))
+		}
 	}
 }

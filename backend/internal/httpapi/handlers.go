@@ -50,6 +50,7 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/colonies", a.handleCreateColony)
 	mux.HandleFunc("POST /api/v1/colonies/{id}/trust", a.handleTrustPeer)
 	mux.HandleFunc("POST /api/v1/colonies/{id}/trust/revoke", a.handleRevokeTrust)
+	mux.HandleFunc("GET /api/v1/colonies/{id}/delivery", a.handleListDelivery)
 	mux.HandleFunc("GET /api/v1/colonies/{id}/held", a.handleListHeld)
 	mux.HandleFunc("POST /api/v1/colonies/{id}/held/{envelope}/retry", a.handleRetryHeld)
 	mux.HandleFunc("POST /api/v1/colonies/{id}/held/{envelope}/discard", a.handleDiscardHeld)
@@ -344,6 +345,15 @@ func (a *API) handleForceRefund(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusAccepted, v)
 }
+func (a *API) handleListDelivery(w http.ResponseWriter, r *http.Request) {
+	v, err := a.service.ListDelivery(a.token(r), r.PathValue("id"))
+	if err != nil {
+		a.writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, v)
+}
+
 func (a *API) handleListHeld(w http.ResponseWriter, r *http.Request) {
 	v, err := a.service.ListHeld(a.token(r), r.PathValue("id"))
 	if err != nil {

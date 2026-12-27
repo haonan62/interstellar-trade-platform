@@ -41,6 +41,7 @@ type Scope struct {
 	Trades       []string // every record of these trades; their users and owning colonies are added
 	Actions      []string // pending actions; their colony/trade/user/proposer are added
 	Colonies     []string // locked (FOR UPDATE) when writing
+	Outbox       bool     // unconfirmed messages of the loaded colonies (writes always load them)
 	EnvelopeIDs  []string // processed-envelope lookups for the loaded colonies
 
 	UserColonies  bool // also load the colonies of the loaded users

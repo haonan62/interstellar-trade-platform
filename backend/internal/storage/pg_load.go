@@ -372,7 +372,7 @@ func (p *pgStore) load(ctx context.Context, tx *sql.Tx, sc Scope, write bool) (*
 		}
 	}
 
-	if write && len(lockedList) > 0 {
+	if (write || sc.Outbox) && len(lockedList) > 0 {
 		rows, err := tx.QueryContext(ctx, `SELECT colony_id, envelope_id, doc::text FROM outbox WHERE colony_id = ANY($1) ORDER BY ord`, lockedList)
 		if err != nil {
 			return nil, nil, err

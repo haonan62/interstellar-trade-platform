@@ -94,7 +94,9 @@ type ImportBundleResult struct {
 	RefusedOffers int `json:"refused_offers"`
 	// Held counts messages kept for later because they do not fit this colony's
 	// records yet.
-	Held            int                `json:"held"`
+	Held int `json:"held"`
+	// Confirmed counts this colony's messages that the peer has now confirmed.
+	Confirmed       int                `json:"confirmed"`
 	GeneratedOutbox int                `json:"generated_outbox"`
 	ProcessedTypes  []string           `json:"processed_types"`
 	Trades          []domain.TradeView `json:"trades"`
