@@ -30,7 +30,7 @@ Marks: **VERIFIED** = I ran it (test or live container). **ASSUMED** = not run.
 - `govulncheck`: found `golang.org/x/text` 0.37.0 (reachable through pgx); upgraded to 0.41.0; no reachable findings remain. `npm audit --omit=dev`: 0.
 
 ## Known gaps / risks (not done)
-- **TOTP secrets, user and colony private keys are plaintext in the state file/database** (needs the Phase 2 KMS interface). A database dump exposes them.
+- **TOTP secrets are plaintext in the state file/database.** A database dump exposes them. User and colony private keys are encrypted when `KEY_ENCRYPTION_KEY` is set, see [signing-keys-design.md](signing-keys-design.md).
 - Audit is a log stream, not a tamper-evident store; retention depends on your log pipeline.
 - Lockout is a denial-of-service lever for someone who knows a username (mitigation: admin reset, nginx IP limit). No CAPTCHA or progressive delay.
 - No recovery codes for MFA (admin resets instead); no WebAuthn.

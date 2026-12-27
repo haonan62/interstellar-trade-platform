@@ -121,6 +121,8 @@ Environment variables (or the equivalent flags; see `go run ./cmd/itp-server -h`
 |---|---|---|
 | `BOOTSTRAP_TOKEN` | generated and logged once | one-time secret for creating the first admin (`X-Bootstrap-Token` header) |
 | `CORS_ORIGINS` | empty = none allowed | comma-separated origins allowed cross-origin. Leave empty for the bundled UI (same origin) |
+| `KEY_ENCRYPTION_KEY` | empty = plain text, with a warning | 32 bytes in base64; encrypts the signing keys in the data and in backups. Losing it makes the data unusable |
+| `KEY_ENCRYPTION_KEY_PREVIOUS` | empty | the old key, while changing it |
 | `REQUIRE_ADMIN_MFA` | `false` | `true`: admins must enrol TOTP before using the API |
 | `DATABASE_URL` | unset = JSON file store | PostgreSQL connection URL |
 | `METRICS_ADDR` | disabled | e.g. `:9090` serves `/metrics` on a separate listener; never expose it publicly |

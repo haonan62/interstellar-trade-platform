@@ -126,10 +126,13 @@ func SortAccounts(accounts []AccountView) {
 		return accounts[i].ColonyName < accounts[j].ColonyName
 	})
 }
-func SignWithPrivateKey(privateKeyB64 string, signable any) (string, error) {
+func signWithPrivateKey(privateKeyB64 string, signable any) (string, error) {
 	privBytes, err := base64.StdEncoding.DecodeString(privateKeyB64)
 	if err != nil {
 		return "", err
+	}
+	if len(privBytes) != ed25519.PrivateKeySize { // ed25519.Sign panics on these
+		return "", fmt.Errorf("invalid private key")
 	}
 	payload, err := json.Marshal(signable)
 	if err != nil {

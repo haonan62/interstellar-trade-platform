@@ -152,6 +152,22 @@ updates that changed the books (PostgreSQL migration 003) and gave each colony i
 records (004) are two of them.
 Stop every old instance before starting the new one.
 
+### Encrypt the signing keys
+
+Set `KEY_ENCRYPTION_KEY` in `.env` (`openssl rand -base64 32`), stop every instance, take a backup and
+start again. The log says how many keys were encrypted. From then on the server does not start without
+the right key.
+
+- **Store the key apart from the data and its backups**, in at least two places. If it is lost, the
+  colony can no longer sign, and no backup helps.
+- To change it, put the new key in `KEY_ENCRYPTION_KEY` and the old one in `KEY_ENCRYPTION_KEY_PREVIOUS`,
+  stop every instance, and start. Then clear `KEY_ENCRYPTION_KEY_PREVIOUS` and restart. Keep the old key
+  for as long as you keep backups made with it.
+- Backups from before the encryption still contain the keys in plain text. Delete them once you have
+  newer ones. If one may have leaked, encrypting now does not help: that colony's key must be replaced,
+  which is not supported yet (see `docs/signing-keys-design.md`).
+- Older versions cannot use encrypted keys. To go back, restore the backup from before.
+
 ### Backup the state file
 
 ```bash

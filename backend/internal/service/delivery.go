@@ -44,7 +44,7 @@ func newReceipt(c *domain.Colony, peerID string) (*domain.Receipt, error) {
 		return nil, nil
 	}
 	r := &domain.Receipt{FromColonyID: c.ID, ToColonyID: peerID, EnvelopeIDs: slices.Clone(c.Arrivals[peerID]), IssuedAt: domain.NowUTC()}
-	sig, err := domain.SignWithPrivateKey(c.PrivateKey, r.Signable())
+	sig, err := c.Sign(r.Signable())
 	if err != nil {
 		return nil, domain.InternalErr(err.Error())
 	}

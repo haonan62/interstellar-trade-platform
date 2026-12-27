@@ -84,7 +84,7 @@ func (s *Service) CreateOffer(token string, req CreateOfferRequest) (domain.Trad
 		trade.ExpiresAt = expires.Format(time.RFC3339)
 		trade.SettleBy = expires.Add(settle).Format(time.RFC3339)
 		signable := domain.OfferUserSignable{TradeID: trade.ID, Asset: asset, Price: req.Price, SellerUserID: seller.ID, SellerColonyID: colony.ID, BuyerUserID: trade.BuyerUserID, BuyerColonyID: trade.BuyerColonyID, CreatedAt: trade.CreatedAt, ExpiresAt: trade.ExpiresAt, SettleBy: trade.SettleBy, BuyerUsername: trade.BuyerUsername}
-		if trade.SellerSignature, err = domain.SignWithPrivateKey(seller.PrivateKey, signable); err != nil {
+		if trade.SellerSignature, err = seller.Sign(signable); err != nil {
 			return domain.TradeView{}, domain.InternalErr(err.Error())
 		}
 		payload := domain.OfferPayload{TradeID: trade.ID, Asset: asset, Price: req.Price, SellerUserID: seller.ID, SellerName: seller.DisplayName, SellerColonyID: colony.ID, BuyerUserID: trade.BuyerUserID, BuyerName: trade.BuyerName, BuyerColonyID: trade.BuyerColonyID, CreatedAt: trade.CreatedAt, ExpiresAt: trade.ExpiresAt, SellerSignature: trade.SellerSignature, SellerPublicKey: seller.PublicKey, SettleBy: trade.SettleBy, BuyerUsername: trade.BuyerUsername}
@@ -203,7 +203,7 @@ func (s *Service) AcceptTrade(token, tradeID string) (domain.TradeView, error) {
 		}
 		acceptedAt := domain.NowUTC()
 		signable := domain.AcceptanceUserSignable{TradeID: trade.ID, BuyerUserID: buyer.ID, BuyerColonyID: colony.ID, DebitAmount: trade.Price, AcceptedAt: acceptedAt}
-		buyerSig, err := domain.SignWithPrivateKey(buyer.PrivateKey, signable)
+		buyerSig, err := buyer.Sign(signable)
 		if err != nil {
 			return domain.TradeView{}, domain.InternalErr(err.Error())
 		}
